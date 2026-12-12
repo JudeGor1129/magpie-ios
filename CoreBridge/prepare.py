@@ -122,8 +122,13 @@ def prepare(source: Path | None) -> None:
 \t\t\t}
 \t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
 ''')
-  replace("internal/gui/assets/i18n.js", '    "Agents": "Agent",\n', '    "Agents": "智能体",\n', 1)
-  replace("internal/gui/assets/i18n.js", '    "Artifacts": "Artifacts",\n', '    "Artifacts": "制品",\n', 1)
+  path = "internal/gui/assets/i18n.js"
+  content = (DESTINATION / path).read_text()
+  if content.count('    "Agents": "Agent",\n') != 2 or content.count('    "Artifacts": "Artifacts",\n') != 4:
+    raise RuntimeError("Expected pinned language table entries")
+  content = content.replace('    "Agents": "Agent",\n', '    "Agents": "智能体",\n', 1)
+  content = content.replace('    "Artifacts": "Artifacts",\n', '    "Artifacts": "制品",\n', 1)
+  write(path, content)
   path = "internal/pii/guard/coreml/coreml_darwin.go"
   content: str = original(path)
   content = content.replace("@available(macOS 13, *)", "@available(iOS 16.0, macOS 13.0, *)")
