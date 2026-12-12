@@ -132,7 +132,6 @@ struct NativePluginsScreen: View {
         model.setNotice("未能读取所选插件文件。")
       }
     }
-    .accessibilityIdentifier("magpie.plugins")
   }
 
   private func importLocalPluginFile(_ url: URL) {

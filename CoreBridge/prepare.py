@@ -122,6 +122,8 @@ def prepare(source: Path | None) -> None:
 \t\t\t}
 \t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
 ''')
+  replace("internal/gui/assets/i18n.js", '    "Agents": "Agent",\n', '    "Agents": "智能体",\n', 1)
+  replace("internal/gui/assets/i18n.js", '    "Artifacts": "Artifacts",\n', '    "Artifacts": "制品",\n', 1)
   path = "internal/pii/guard/coreml/coreml_darwin.go"
   content: str = original(path)
   content = content.replace("@available(macOS 13, *)", "@available(iOS 16.0, macOS 13.0, *)")
