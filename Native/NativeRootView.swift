@@ -30,10 +30,14 @@ struct NativeRootView: View {
   }
 
   private var magpieTab: some View {
-    NativeWebScreen(model: model, requestedView: "providers") {
-      pluginPageSnapshot = model.pageSnapshot()
-      showingPlugins = true
-    }
+    NativeWebScreen(
+      model: model,
+      requestedView: "providers",
+      onOpenPlugins: {
+        pluginPageSnapshot = model.pageSnapshot()
+        showingPlugins = true
+      }
+    )
       .tabItem { Label("Magpie", systemImage: "bird") }
       .tag(0)
       .accessibilityIdentifier("magpie.web")
