@@ -7,13 +7,25 @@ struct NativeRootView: View {
   @State private var showingImport = false
   @State private var showingRemoteLink = false
   @State private var showingNotice = false
+  @State private var showingPlugins = false
+  @State private var pluginPageSnapshot: NativePageSnapshot?
   @State private var shareItem: NativeShareItem?
 
   var body: some View {
     rootTabs
       .tint(.indigo)
       .toolbarBackground(.visible, for: .tabBar)
-      .modifier(NativeRootLifecycleModifier(model: model, selectedTab: $selectedTab))
+      .sheet(isPresented: $showingPlugins, onDismiss: {
+        if let pluginPageSnapshot {
+          model.restorePage(pluginPageSnapshot)
+        }
+        pluginPageSnapshot = nil
+      }) {
+        NativePluginsScreen(model: model)
+          .presentationDetents([.large])
+          .presentationDragIndicator(.visible)
+      }
+      .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
       .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem))
       .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice))
@@ -22,24 +34,19 @@ struct NativeRootView: View {
   private var rootTabs: some View {
     TabView(selection: $selectedTab) {
       magpieTab
-      pluginsTab
       connectionsTab
       settingsTab
     }
   }
 
   private var magpieTab: some View {
-    NativeWebScreen(model: model, requestedView: "providers")
+    NativeWebScreen(model: model, requestedView: "providers") {
+      pluginPageSnapshot = model.pageSnapshot()
+      showingPlugins = true
+    }
       .tabItem { Label("Magpie", systemImage: "bird") }
       .tag(0)
       .accessibilityIdentifier("magpie.web")
-  }
-
-  private var pluginsTab: some View {
-    NativePluginsScreen(model: model)
-      .tabItem { Label("插件", systemImage: "puzzlepiece.extension") }
-      .tag(1)
-      .accessibilityIdentifier("magpie.plugins")
   }
 
   private var connectionsTab: some View {
@@ -48,7 +55,7 @@ struct NativeRootView: View {
       selectedTab = 0
     }
     .tabItem { Label("连接", systemImage: "network") }
-    .tag(2)
+    .tag(1)
     .accessibilityIdentifier("magpie.connections")
   }
 
@@ -57,7 +64,7 @@ struct NativeRootView: View {
       shareItem = NativeShareItem(url: url)
     }
     .tabItem { Label("设置", systemImage: "gearshape") }
-    .tag(3)
+    .tag(2)
     .accessibilityIdentifier("magpie.settings")
   }
 

@@ -9,6 +9,7 @@ char *MagpieStart(char *rootPath);
 void MagpieStop(void);
 char *MagpieLastError(void);
 char *MagpieImportURL(char *link);
+char *MagpieImportPlugin(char *name, char *source);
 void MagpieFree(char *value);
 
 #ifdef __cplusplus

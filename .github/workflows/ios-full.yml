@@ -62,6 +62,8 @@ jobs:
           cache: false
       - name: Build device and simulator core and generate Full project
         run: bash ci/full/prepare.sh build
+      - name: Exercise local plugin middleware import and activation
+        run: bash ci/full/test-plugins.sh
       - name: Simulator unit and UI test gate
         run: bash ci/test-ios.sh
       - name: Archive and package unsigned IPA for local signing

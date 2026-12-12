@@ -1,0 +1,41 @@
+import Foundation
+import XCTest
+@testable import Magpie
+
+final class NativePluginFilePolicyTests: XCTestCase {
+  func testAcceptsOnlySupportedMiddlewareSuffixes() throws {
+    for fileName in ["guard.middleware.js", "guard.middleware.mjs", "guard.gateway.js", "guard.gateway.mjs", "guard.MIDDLEWARE.JS"] {
+      XCTAssertEqual(try NativePluginFilePolicy.decode(fileName: fileName, data: Data("export const onRequest = () => {};".utf8)).fileName, fileName)
+    }
+    for fileName in ["plugin.js", "plugin.ts", "middleware.js", ".middleware.js", "folder/plugin.middleware.js", "plugin\\middleware.js"] {
+      XCTAssertThrowsError(try NativePluginFilePolicy.decode(fileName: fileName, data: Data("source".utf8)))
+    }
+  }
+
+  func testAllowsExactlyOneMiBAndRejectsLargerInput() throws {
+    let accepted = Data(repeating: 97, count: NativePluginFilePolicy.maximumByteCount)
+    XCTAssertEqual(try NativePluginFilePolicy.decode(fileName: "limit.middleware.js", data: accepted).source.utf8.count, NativePluginFilePolicy.maximumByteCount)
+    let oversized = Data(repeating: 97, count: NativePluginFilePolicy.maximumByteCount + 1)
+    XCTAssertThrowsError(try NativePluginFilePolicy.decode(fileName: "large.middleware.js", data: oversized)) { error in
+      XCTAssertEqual(error as? NativePluginFileError, .tooLarge)
+    }
+  }
+
+  func testRejectsEmptyInvalidUTF8AndNULSource() {
+    XCTAssertThrowsError(try NativePluginFilePolicy.decode(fileName: "empty.middleware.js", data: Data())) { error in
+      XCTAssertEqual(error as? NativePluginFileError, .empty)
+    }
+    XCTAssertThrowsError(try NativePluginFilePolicy.decode(fileName: "invalid.middleware.js", data: Data([0xFF]))) { error in
+      XCTAssertEqual(error as? NativePluginFileError, .invalidUTF8)
+    }
+    XCTAssertThrowsError(try NativePluginFilePolicy.decode(fileName: "nul.middleware.js", data: Data([0x61, 0x00, 0x62]))) { error in
+      XCTAssertEqual(error as? NativePluginFileError, .containsNUL)
+    }
+  }
+
+  func testRejectsUnsafeOrOverlongFilenames() {
+    for fileName in ["", "../escape.middleware.js", "folder\\escape.middleware.js", String(repeating: "a", count: 120) + ".middleware.js"] {
+      XCTAssertThrowsError(try NativePluginFilePolicy.validateFilename(fileName))
+    }
+  }
+}

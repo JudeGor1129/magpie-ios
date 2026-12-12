@@ -2,7 +2,6 @@ import SwiftUI
 
 struct NativeRootLifecycleModifier: ViewModifier {
   @ObservedObject var model: NativeHostModel
-  @Binding var selectedTab: Int
   @Environment(\.scenePhase) private var scenePhase
 
   func body(content: Content) -> some View {
@@ -10,13 +9,6 @@ struct NativeRootLifecycleModifier: ViewModifier {
       .onAppear {
         model.startLocalIfNeeded()
         model.openWebView("providers")
-      }
-      .onChange(of: selectedTab) { _, tab in
-        if tab == 0 {
-          model.openWebView("providers")
-        } else if tab == 1 {
-          model.openWebView("plugins")
-        }
       }
       .onOpenURL { url in
         model.handleIncomingURL(url)
@@ -79,6 +71,7 @@ struct NativeRootSheetsModifier: ViewModifier {
       if let preview = model.pendingImport {
         NativeImportConfirmation(preview: preview) {
           model.confirmImport(preview)
+          selectedTab = 0
         } onCancel: {
           model.cancelImport()
         }

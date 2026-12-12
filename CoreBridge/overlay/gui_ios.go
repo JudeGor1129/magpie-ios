@@ -1,4 +1,4 @@
-//go:build ios && nogui
+//go:build nogui
 
 package gui
 

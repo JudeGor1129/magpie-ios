@@ -9,6 +9,24 @@ struct NativeCoreStartFailure: Error {
   var message: String
 }
 
+struct NativePluginImportOutcome {
+  var name: String
+  var spec: String
+  var enabled: Bool
+}
+
+struct NativePluginImportFailure: Error {
+  var message: String
+}
+
+struct NativePageSnapshot {
+  var url: URL?
+  var isRemote: Bool
+  var dataStoreIdentifier: UUID?
+  var message: String
+  var pendingView: String?
+}
+
 @MainActor
 final class NativeHostModel: ObservableObject {
   enum LocalState: Equatable {
@@ -58,6 +76,7 @@ final class NativeHostModel: ObservableObject {
   @Published private(set) var selectedDocumentURL: URL?
   @Published private(set) var notice: String?
   @Published private(set) var isUITest: Bool
+  @Published private(set) var isImportingLocalPlugin = false
 
   private let credentialVault = NativeCredentialVault()
   private let repository: NativeConnectionRepository
@@ -195,7 +214,7 @@ final class NativeHostModel: ObservableObject {
   }
 
   func openWebView(_ view: String) {
-    guard ["agents", "sessions", "library", "providers", "routing", "usage", "gateway", "artifacts", "plugins"].contains(view) else { return }
+    guard ["agents", "sessions", "library", "providers", "routing", "usage", "gateway", "artifacts", "plugins", "masking"].contains(view) else { return }
     guard let currentURL = pageURL else {
       pendingWebView = view
       return
@@ -210,7 +229,7 @@ final class NativeHostModel: ObservableObject {
       pendingWebView = nil
       return
     }
-    components.queryItems = [URLQueryItem(name: "view", value: view)]
+    components.queryItems = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "locale", value: "zh")]
     guard let destination = components.url else { return }
     pendingWebView = nil
     pageURL = destination
@@ -218,6 +237,25 @@ final class NativeHostModel: ObservableObject {
     pageProgress = 0
     pageIsLoading = true
     pageReloadRevision += 1
+  }
+
+  func pageSnapshot() -> NativePageSnapshot {
+    NativePageSnapshot(url: pageURL, isRemote: pageIsRemote, dataStoreIdentifier: pageDataStoreIdentifier, message: pageMessage, pendingView: pendingWebView)
+  }
+
+  func restorePage(_ snapshot: NativePageSnapshot) {
+    let needsReload = pageURL != snapshot.url || pageIsRemote != snapshot.isRemote || pageDataStoreIdentifier != snapshot.dataStoreIdentifier
+    guard needsReload || pendingWebView != snapshot.pendingView else { return }
+    pageURL = snapshot.url
+    pageIsRemote = snapshot.isRemote
+    pageDataStoreIdentifier = snapshot.dataStoreIdentifier
+    pageMessage = snapshot.message
+    pendingWebView = snapshot.pendingView
+    if needsReload {
+      pageProgress = 0
+      pageIsLoading = snapshot.url != nil
+      pageReloadRevision += 1
+    }
   }
 
   func pageDidStart() {
@@ -356,7 +394,7 @@ final class NativeHostModel: ObservableObject {
       notice = "远程地址无效。"
       return false
     }
-    components.queryItems = [URLQueryItem(name: "k", value: webKey)]
+    components.queryItems = [URLQueryItem(name: "k", value: webKey), URLQueryItem(name: "locale", value: "zh")]
     guard let url = components.url else {
       notice = "远程地址无效。"
       return false
@@ -405,6 +443,37 @@ final class NativeHostModel: ObservableObject {
 
   func cancelRemoteSignInLink() {
     pendingRemoteLink = nil
+  }
+
+  func importLocalPlugin(name: String, source: String) {
+    guard localState == .running else {
+      notice = "请先启动本机 Magpie 服务，再导入中间件。"
+      return
+    }
+    guard !isImportingLocalPlugin else { return }
+    do {
+      _ = try NativePluginFilePolicy.decode(fileName: name, data: Data(source.utf8))
+    } catch {
+      notice = error.localizedDescription
+      return
+    }
+    isImportingLocalPlugin = true
+    worker.async { [weak self] in
+      let result = Self.importPluginCore(name: name, source: source)
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.isImportingLocalPlugin = false
+        switch result {
+        case .success(let outcome):
+          self.openLocalView("plugins")
+          self.notice = outcome.enabled
+            ? "已导入本机中间件，当前为启用状态：\(outcome.name)"
+            : "本机中间件已导入，保留原有停用状态：\(outcome.name)"
+        case .failure(let failure):
+          self.notice = failure.message
+        }
+      }
+    }
   }
 
   func confirmImport(_ preview: NativeImportPreview) {
@@ -483,6 +552,32 @@ final class NativeHostModel: ObservableObject {
     return false
   }
 
+  nonisolated private static func importPluginCore(name: String, source: String) -> Result<NativePluginImportOutcome, NativePluginImportFailure> {
+    let response: UnsafeMutablePointer<CChar>? = name.withCString { namePointer in
+      source.withCString { sourcePointer in
+        MagpieImportPlugin(UnsafeMutablePointer(mutating: namePointer), UnsafeMutablePointer(mutating: sourcePointer))
+      }
+    }
+    guard let response else {
+      return .failure(NativePluginImportFailure(message: "本机插件导入未返回结果。"))
+    }
+    defer { MagpieFree(response) }
+    guard let data = String(cString: response).data(using: .utf8),
+          let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      return .failure(NativePluginImportFailure(message: "本机插件导入返回了无效结果。"))
+    }
+    if let error = result["error"] as? String, !error.isEmpty {
+      return .failure(NativePluginImportFailure(message: error))
+    }
+    guard result["url"] as? String == "/?view=plugins",
+          let name = result["name"] as? String, !name.isEmpty,
+          let spec = result["spec"] as? String, !spec.isEmpty,
+          let enabled = result["enabled"] as? Bool else {
+      return .failure(NativePluginImportFailure(message: "本机插件未能登记到 Magpie。"))
+    }
+    return .success(NativePluginImportOutcome(name: name, spec: spec, enabled: enabled))
+  }
+
   nonisolated private static func startCore(rootPath: String) -> Result<URL, NativeCoreStartFailure> {
     do {
       try FileManager.default.createDirectory(atPath: rootPath, withIntermediateDirectories: true)
@@ -513,7 +608,14 @@ final class NativeHostModel: ObservableObject {
           components.queryItems?.contains(where: { $0.name == "k" && !($0.value ?? "").isEmpty }) == true else {
       return .failure(NativeCoreStartFailure(message: "本地核心返回的地址不安全或不完整。"))
     }
-    return .success(url)
+    guard var localizedComponents = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+      return .failure(NativeCoreStartFailure(message: "本地核心返回的地址无效。"))
+    }
+    localizedComponents.queryItems = (localizedComponents.queryItems ?? []).filter { $0.name != "locale" } + [URLQueryItem(name: "locale", value: "zh")]
+    guard let localizedURL = localizedComponents.url else {
+      return .failure(NativeCoreStartFailure(message: "无法设置 Magpie 简体中文界面。"))
+    }
+    return .success(localizedURL)
   }
 
   private static func performRemoteCheck(endpoint: URL, gatewayKey: String) async -> Result<NativeRemoteResult, NativeConnectionError> {

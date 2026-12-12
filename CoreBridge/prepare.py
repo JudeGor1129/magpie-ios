@@ -37,7 +37,7 @@ def retag(path: str, condition: str) -> None:
 
 
 def replace(path: str, old: str, new: str, count: int = 1) -> None:
-  content: str = original(path)
+  content: str = (DESTINATION / path).read_text()
   if content.count(old) != count:
     raise RuntimeError(f"Patch no longer matches {path}")
   write(path, content.replace(old, new))
@@ -90,17 +90,55 @@ def prepare(source: Path | None) -> None:
   condition: str
   for path, condition in (excluded | fallbacks).items():
     retag(path, condition)
+  replace("internal/gui/plugins.go", '''\t\tswitch r.PathValue("op") {
+\t\tcase "add":
+\t\t\t_, err = addPlugin(ctx, in.Spec)
+\t\tcase "remove":
+\t\t\terr = removePlugin(ctx, in.Spec)
+\t\tcase "update":
+\t\t\terr = updatePlugins(ctx)
+\t\tcase "upgrade":
+\t\t\terr = upgradePlugin(ctx, plugin.Name(in.Spec))
+''', '''\t\tswitch r.PathValue("op") {
+\t\tcase "add":
+\t\t\tfail(rw, errors.New("iOS 本机不支持依赖 Bun 的插件安装，请改用远程 Magpie 实例"))
+\t\t\treturn
+\t\tcase "remove":
+\t\t\tif !plugin.IsPath(in.Spec) {
+\t\t\t\tfail(rw, errors.New("iOS 本机只允许移除已导入的本地插件；其他插件请在远程实例管理"))
+\t\t\t\treturn
+\t\t\t}
+\t\t\terr = removePlugin(ctx, in.Spec)
+\t\tcase "update", "upgrade":
+\t\t\tfail(rw, errors.New("iOS 本机不支持依赖 Bun 的插件更新，请改用远程 Magpie 实例"))
+\t\t\treturn
+''')
+  replace("internal/gui/plugins.go", '''\t\tcase "autoupdate":
+\t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
+''', '''\t\tcase "autoupdate":
+\t\t\tif in.Value != "off" {
+\t\t\t\tfail(rw, errors.New("iOS 本机不支持依赖 Bun 的插件自动更新，请改用远程 Magpie 实例"))
+\t\t\t\treturn
+\t\t\t}
+\t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
+''')
   path = "internal/pii/guard/coreml/coreml_darwin.go"
   content: str = original(path)
   content = content.replace("@available(macOS 13, *)", "@available(iOS 16.0, macOS 13.0, *)")
   content = content.replace("@available(macOS 14.4, *)", "@available(iOS 17.4, macOS 14.4, *)")
   write(path, content)
-  shutil.copyfile(REPOSITORY / "CoreBridge" / "overlay" / "gui_ios.go", DESTINATION / "internal" / "gui" / "bridge_ios.go")
+  gui_overlay: Path = REPOSITORY / "CoreBridge" / "overlay" / "gui_ios.go"
+  gui_content: str = gui_overlay.read_text()
+  if not gui_content.startswith("//go:build nogui\n"):
+    raise RuntimeError("Expected no-GUI iOS import helper build constraint")
+  write("internal/gui/bridge_ios.go", gui_content.replace("//go:build nogui\n", "//go:build ios && nogui\n", 1))
+  write("internal/gui/bridge_host.go", gui_content.replace("//go:build nogui\n", "//go:build nogui && !ios\n", 1))
   bridge: Path = DESTINATION / "cmd" / "magpieios"
   bridge.mkdir(parents=True, exist_ok=True)
   filename: str
-  for filename in ("main.go", "log.go", "startup.go", "free.c"):
+  for filename in ("main.go", "log.go", "startup.go", "plugins.go", "free.c"):
     shutil.copyfile(REPOSITORY / "CoreBridge" / filename, bridge / filename)
+  shutil.copyfile(REPOSITORY / "CoreBridge" / "overlay" / "plugin_import_test.go", bridge / "plugin_import_test.go")
   include: Path = REPOSITORY / "build" / "core" / "include"
   include.mkdir(parents=True, exist_ok=True)
   shutil.copyfile(REPOSITORY / "CoreBridge" / "MagpieCore.h", include / "MagpieCore.h")

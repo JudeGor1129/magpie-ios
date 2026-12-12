@@ -2,7 +2,7 @@
 
 ## 当前移植方案
 
-固定上游版本见项目根目录 `UPSTREAM_SHA`。iOS App 将 Magpie 原版 Go 服务编译为静态核心随 App 在前台运行；原版嵌入式 Web UI 通过本机 HTTP 服务提供。SwiftUI 的 Liquid Glass 标签栏承载主页面、插件入口、连接和设置；WKWebView 复用原版页面并由原生路由菜单切换页面。远程连接模式打开用户自己的 Magpie Web UI，不向远程页面注入原生权限桥。
+固定上游版本见项目根目录 `UPSTREAM_SHA`。iOS App 将 Magpie 原版 Go 服务编译为静态核心随 App 在前台运行；原版嵌入式 Web UI 通过本机 HTTP 服务提供。SwiftUI 的 Liquid Glass 标签栏承载主页面、连接和设置；主页面的原生实例菜单打开插件工作表，WKWebView 复用原版插件 UI。手机端原版导航改为页顶紧凑标签，保留上游动态页面与操作；iPad 保留原版侧栏。远程连接模式打开用户自己的 Magpie Web UI，不向远程页面注入原生权限桥。
 
 本地模式运行的是原版 Web 服务和 API，不是 mock。只有 GitHub Actions 中的 iOS 设备构建、安装和端到端检查通过后，才把该部分标记为已验收。
 
@@ -17,7 +17,7 @@
 | Library、MCP、Skills、Rules、Memory、Artifacts、备份与同步 | 使用上游 Web/API；受本机沙盒路径及运行时限制 | 由远端主机提供完整上下文 |
 | Agent 配置、历史会话、终端恢复 | 仅能访问 App 自身容器或用户通过 Files 明确选择/导入的文件；不能读取其他 iOS App 私有数据 | 可访问远端主机上 Magpie 被授权访问的 Agent 配置和会话 |
 | CLI、TUI、托盘、系统登录启动、外部进程 | 不适用或需 iOS 原生替代 | 保留在远端主机 |
-| Magpie 插件 | 本机 Go 内置插件及 Go 内运行的网关中间件可通过原版插件页管理；完整插件入口已接入原版 UI | OpenCode/pi/npm/Git 插件在远程 Magpie 主机运行，iOS 客户端打开同一套原版插件管理页面 |
+| Magpie 插件 | 本机内置 Go 插件继续使用原版管理 API；可通过原生 Files 导入受限单文件 gateway middleware，由原版 moejs runtime 执行。原生 iOS API 拒绝 Bun 依赖的安装、更新和自动更新；OpenCode/pi、异步钩子、插件工具和页面服务需远程执行 | 兼容服务器运行上游支持的插件宿主及 Bun；插件管理、登录与执行均发生在远程主机，客户端不会把远程执行透明转接成本机 |
 | 长时间后台代理、预热、定时整理 | iOS 可能挂起 App；本地服务不保证锁屏或退出后持续运行 | 远端主机可持续运行 |
 
 ## 安全与分发

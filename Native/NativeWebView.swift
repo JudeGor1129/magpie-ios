@@ -6,33 +6,39 @@ import WebKit
 struct NativeWebScreen: View {
   @ObservedObject var model: NativeHostModel
   var requestedView: String
+  var onOpenPlugins: (() -> Void)? = nil
 
   var body: some View {
     NavigationStack {
       Group {
-        if model.pageURL != nil {
-          NativeMagpieWebView(model: model)
-            .id(model.pageDataStoreIdentifier)
-            .accessibilityIdentifier("magpie.web")
-        } else {
-          ContentUnavailableView {
-            Label("Magpie", systemImage: "bird")
-          } description: {
-            Text(model.pageMessage)
-          } actions: {
-            if model.localState == .stopped {
-              Button("启动本地 Magpie") { model.startLocal() }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.isUITest && model.localState != .stopped)
-            }
-            if case .failed = model.localState {
-              Text("本地核心未能启动；不会假设服务已运行。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            }
+        VStack(spacing: 0) {
+          if requestedView == "providers" {
+            serviceStatusCard
           }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .accessibilityIdentifier("magpie.web")
+          if model.pageURL != nil {
+            NativeMagpieWebView(model: model)
+              .id(model.pageDataStoreIdentifier)
+              .accessibilityIdentifier("magpie.web")
+          } else {
+            ContentUnavailableView {
+              Label("Magpie", systemImage: "bird")
+            } description: {
+              Text(model.pageMessage)
+            } actions: {
+              if model.localState == .stopped {
+                Button("启动本地 Magpie") { model.startLocal() }
+                  .buttonStyle(.borderedProminent)
+                  .disabled(model.isUITest && model.localState != .stopped)
+              }
+              if case .failed = model.localState {
+                Text("本地核心未能启动；不会假设服务已运行。")
+                  .font(.footnote)
+                  .foregroundStyle(.secondary)
+              }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("magpie.web")
+          }
         }
       }
       .background(Color(uiColor: .systemBackground))
@@ -55,6 +61,14 @@ struct NativeWebScreen: View {
               Button("智能体") { model.openWebView("agents") }
               Button("会话") { model.openWebView("sessions") }
               Button("资源库") { model.openWebView("library") }
+              Button("脱敏") { model.openWebView("masking") }
+              Button("插件管理与运行") {
+                if let onOpenPlugins {
+                  onOpenPlugins()
+                } else {
+                  model.openWebView("plugins")
+                }
+              }
               Button("供应商") { model.openWebView("providers") }
               Button("路由") { model.openWebView("routing") }
               Button("用量") { model.openWebView("usage") }
@@ -76,11 +90,12 @@ struct NativeWebScreen: View {
             .modifier(NativeGlassSurface())
             .accessibilityLabel(model.currentPageStatus)
           }
+          .accessibilityIdentifier("magpie.web.instanceMenu")
         }
         ToolbarItem(placement: .topBarTrailing) {
           if requestedView == "plugins" && !model.pageIsRemote {
             Button {
-              model.setNotice("本机模式运行 Go 内置插件。OpenCode、pi、npm 与 Git 插件需要 Bun 子进程，请在实例菜单切换到远程 Magpie 运行。")
+              model.setNotice("本机可运行编译内置的 Go 插件与由 moejs 执行、导出受支持钩子或策略的网关中间件。moejs 不提供 Node/Bun API；OpenCode/pi、异步钩子、插件工具和页面服务需由远程实例运行，npm/Git 安装器也需要远程主机上的 Bun。")
             } label: {
               Image(systemName: "info.circle")
             }
@@ -105,6 +120,31 @@ struct NativeWebScreen: View {
       .toolbarBackground(.visible, for: .navigationBar)
     }
     .accessibilityIdentifier("magpie.web")
+  }
+
+  private var serviceStatusCard: some View {
+    HStack(spacing: 12) {
+      Circle()
+        .fill(localStatusColor)
+        .frame(width: 10, height: 10)
+      VStack(alignment: .leading, spacing: 5) {
+        Text(model.currentPageStatus)
+          .font(.headline)
+          .accessibilityIdentifier("magpie.web.serviceStatus")
+        Text(model.pageURL == nil ? model.pageMessage : model.pageIsLoading ? "正在加载 Magpie 界面。" : "Magpie 界面已加载。")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier("magpie.web.pageStatus")
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 18)
+    .padding(.vertical, 15)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .modifier(NativeGlassSurface())
+    .padding(.horizontal, 16)
+    .padding(.top, 10)
+    .padding(.bottom, 8)
   }
 
   private var localStatusColor: Color {
@@ -133,13 +173,45 @@ struct NativeGlassSurface: ViewModifier {
 
 private struct NativeMagpieWebView: UIViewRepresentable {
   @ObservedObject var model: NativeHostModel
-  private static let nativeShellScript: String = """
+  private static let nativeShellScript = """
   (() => {
     const root = document.documentElement;
     if (!root || root.querySelector('#magpie-ios-native-shell')) return;
     const style = document.createElement('style');
     style.id = 'magpie-ios-native-shell';
-    style.textContent = 'body.web:not(.panel) .top #nav { display:none !important } body.web .top .brand { display:none !important } @media (max-width:760px),(pointer:coarse) and (max-width:1024px) and (max-height:500px) { body.web:not(.panel) { --tabbar:0px !important; padding-bottom:0 !important } }';
+    style.textContent = `
+      body.web .top .brand { display: none !important; }
+      @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) and (max-height: 500px) {
+        body.web:not(.panel):not(.side-nav) { --tabbar: 0px !important; padding-bottom: 12px !important; }
+        body.web:not(.panel):not(.side-nav) .top {
+          height: auto !important; min-height: 0 !important; gap: 6px 8px !important;
+          padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)) !important;
+        }
+        body.web:not(.panel):not(.side-nav) .top #nav {
+          position: relative !important; z-index: 1 !important; left: auto !important; right: auto !important;
+          top: auto !important; bottom: auto !important; transform: none !important; order: 99;
+          flex: 0 0 100% !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important;
+          height: 40px !important; padding: 3px 4px !important; gap: 3px !important;
+          overflow-x: auto !important; overflow-y: hidden !important; flex-wrap: nowrap !important;
+          border: .5px solid var(--line) !important; border-radius: 12px !important;
+          background: color-mix(in srgb, var(--bg) 88%, transparent) !important;
+          -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+        }
+        body.web:not(.panel):not(.side-nav) .top #nav > button {
+          display: inline-flex !important; flex: 0 0 auto !important; width: auto !important;
+          min-width: max-content !important; height: 32px !important; padding: 0 10px !important;
+          flex-direction: row !important; justify-content: center !important; gap: 6px !important;
+          border-radius: 9px !important; font-size: 12px !important; line-height: 1.2 !important;
+        }
+        body.web:not(.panel):not(.side-nav) .top #nav .nav-ic {
+          display: block !important; flex: none !important; width: 16px !important; height: 16px !important;
+        }
+        body.web:not(.panel):not(.side-nav) .top #nav > button > span {
+          display: inline-block !important; max-width: none !important; overflow: visible !important;
+          text-overflow: clip !important; white-space: nowrap !important;
+        }
+      }
+    `;
     root.appendChild(style);
   })();
   """

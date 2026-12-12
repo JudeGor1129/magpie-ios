@@ -65,9 +65,9 @@ struct NativeSettingsScreen: View {
         }
 
         Section("插件运行") {
-          Text("插件标签打开 Magpie 原版插件管理页面，使用原版 API 管理内置插件与网关扩展。")
+          Text("Magpie 主界面左上角实例菜单中的“插件管理与运行”打开插件面板。本机可运行编译内置的 Go 插件，以及由 moejs 执行、导出受支持钩子或策略的网关中间件。")
             .font(.footnote)
-          Text("OpenCode、pi、npm 与 Git 社区插件需要 Bun 子进程。请在插件页顶部的实例菜单切换到远程 Magpie，由服务器安装并运行。")
+          Text("moejs 不提供 Node/Bun API，且本机导入仅支持受限的单文件中间件。OpenCode/pi、异步钩子、插件工具和页面服务需由远程实例运行；npm/Git 安装器也需要远程主机提供 Bun。请先在“连接”中保存远程实例，再到插件面板选择“远程实例”。")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }

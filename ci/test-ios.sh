@@ -35,6 +35,6 @@ summary: dict[str, Any] = json.loads(Path('build/full/tests/summary.json').read_
 passed: int = int(summary.get('passedTests', 0))
 failed: int = int(summary.get('failedTests', 0))
 skipped: int = int(summary.get('skippedTests', 0))
-assert passed >= 9 and failed == 0 and skipped == 0, (passed, failed, skipped)
+assert passed >= 13 and failed == 0 and skipped == 0, (passed, failed, skipped)
 print({'passed': passed, 'failed': failed, 'skipped': skipped})
 PY
