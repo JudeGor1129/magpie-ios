@@ -15,16 +15,6 @@ struct NativeRootView: View {
     rootTabs
       .tint(.indigo)
       .toolbarBackground(.visible, for: .tabBar)
-      .sheet(isPresented: $showingPlugins, onDismiss: {
-        if let pluginPageSnapshot {
-          model.restorePage(pluginPageSnapshot)
-        }
-        pluginPageSnapshot = nil
-      }) {
-        NativePluginsScreen(model: model)
-          .presentationDetents([.large])
-          .presentationDragIndicator(.visible)
-      }
       .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
       .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem))
@@ -47,6 +37,16 @@ struct NativeRootView: View {
       .tabItem { Label("Magpie", systemImage: "bird") }
       .tag(0)
       .accessibilityIdentifier("magpie.web")
+      .sheet(isPresented: $showingPlugins, onDismiss: {
+        if let pluginPageSnapshot {
+          model.restorePage(pluginPageSnapshot)
+        }
+        pluginPageSnapshot = nil
+      }) {
+        NativePluginsScreen(model: model)
+          .presentationDetents([.large])
+          .presentationDragIndicator(.visible)
+      }
   }
 
   private var connectionsTab: some View {

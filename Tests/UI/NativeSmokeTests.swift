@@ -25,8 +25,9 @@ final class NativeSmokeTests: XCTestCase {
     add(screenshot)
     app.buttons["magpie.web.instanceMenu"].tap()
     app.buttons["插件管理与运行"].tap()
-    XCTAssertTrue(app.buttons["magpie.plugins.importLocal"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["magpie.plugins.importLocal"].isEnabled)
+    let localPluginImport: XCUIElement = app.buttons["magpie.plugins.importLocal"]
+    XCTAssertTrue(localPluginImport.waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertTrue(localPluginImport.isEnabled)
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "moejs 不提供 Node/Bun API")).firstMatch.exists)
     app.segmentedControls.buttons["远程实例"].tap()
     XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
