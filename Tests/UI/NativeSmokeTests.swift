@@ -56,6 +56,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertEqual(status.value as? String, "本地服务运行中")
     let backgroundGrace: XCUIElement = app.switches["magpie.settings.backgroundGrace"]
     XCTAssertTrue(backgroundGrace.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.switches["magpie.settings.keepAwake"].firstMatch.waitForExistence(timeout: 5))
     let localAddress: XCUIElement = app.buttons["magpie.settings.localGateway.address"]
     XCTAssertTrue(localAddress.waitForExistence(timeout: 10))
     XCTAssertTrue(localAddress.label.hasPrefix("http://127.0.0.1:"))
@@ -66,6 +67,11 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(lanToggle.waitForExistence(timeout: 5))
     XCTAssertFalse(lanToggle.isEnabled)
     XCTAssertTrue(app.buttons["magpie.settings.localGateway.rotateKey"].exists)
+    let shareToggle: XCUIElement = app.switches["magpie.webShare.enabled"].firstMatch
+    for _ in 0..<3 where !shareToggle.exists { app.swipeUp() }
+    XCTAssertTrue(shareToggle.waitForExistence(timeout: 5))
+    XCTAssertFalse(shareToggle.isEnabled)
+    XCTAssertFalse(app.staticTexts["magpie.webShare.key"].exists)
     let settingsScreenshot: XCTAttachment = XCTAttachment(screenshot: app.screenshot())
     settingsScreenshot.name = "Magpie 手机版后台与局域网设置"
     settingsScreenshot.lifetime = .keepAlways

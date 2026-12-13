@@ -13,7 +13,7 @@ struct NativeRootLifecycleModifier: ViewModifier {
       .onOpenURL { url in
         model.handleIncomingURL(url)
       }
-      .onChange(of: scenePhase) { _, phase in
+      .onChange(of: scenePhase, initial: true) { _, phase in
         model.updateActivity(phase)
       }
   }

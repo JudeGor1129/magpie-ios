@@ -11,6 +11,7 @@ struct NativeSettingsScreen: View {
   @State private var localGatewayPort = "3425"
   @State private var showingGatewayKeyRotation = false
   @FocusState private var isGatewayPortFocused: Bool
+  @FocusState private var isWebPortFocused: Bool
 
 
   var body: some View {
@@ -24,11 +25,14 @@ struct NativeSettingsScreen: View {
             .accessibilityIdentifier("magpie.status")
           Toggle("后台继续处理", isOn: $model.backgroundGraceEnabled)
             .accessibilityIdentifier("magpie.settings.backgroundGrace")
-          Text("离开 App 时申请一次额外处理时间。时长由 iOS 决定，锁屏后服务可能暂停。")
+          Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
+            .accessibilityIdentifier("magpie.settings.keepAwake")
+          Text("保持亮屏仅在前台生效。切到后台后，进行中的任务最多再申请 25 秒，实际时长由 iOS 决定。")
             .font(.footnote).foregroundStyle(.secondary)
         }
         localProxy
         lanProxy
+        NativeWebShareSection(model: model, share: model.webShare, onShareFile: onShareFile, portFocused: $isWebPortFocused)
         Section("服务管理") {
           if model.localState == .running || model.localState == .starting {
             Button("停止本地服务", role: .destructive) { showingStop = true }
@@ -82,7 +86,10 @@ struct NativeSettingsScreen: View {
       .toolbar {
         ToolbarItemGroup(placement: .keyboard) {
           Spacer()
-          Button("完成") { isGatewayPortFocused = false }
+          Button("完成") {
+            isGatewayPortFocused = false
+            isWebPortFocused = false
+          }
         }
       }
       .onAppear {
@@ -91,6 +98,10 @@ struct NativeSettingsScreen: View {
           : model.localGatewayInfo.host
         localGatewayPort = String(model.localGatewayInfo.port)
         model.refreshLocalGatewayInfo()
+        if model.localState == .running && !model.isUITest { model.webShare.refresh() }
+      }
+      .onChange(of: model.localState) { _, state in
+        if state == .running && !model.isUITest { model.webShare.refresh() }
       }
       .onChange(of: model.localGatewayInfo.host) { _, host in
         if info.addresses.contains(host) { selectedLANHost = host }
@@ -107,6 +118,7 @@ struct NativeSettingsScreen: View {
         if activity == .background { model.hideLocalGatewayAPIKey() }
       }
       .onDisappear {
+        model.webShare.hideKey()
         model.hideLocalGatewayAPIKey()
       }
       .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
@@ -231,7 +243,7 @@ struct NativeSettingsScreen: View {
       }
       Button("刷新地址") { model.refreshLocalGatewayInfo() }.disabled(busy)
     } header: {
-      Text("局域网共享")
+      Text("局域网 API 共享")
     } footer: {
       Text("通过 HTTPS 在所选地址共享网关。其他设备需使用有效的 Magpie 密钥。每次重新启动 App 后共享自动关闭。")
     }

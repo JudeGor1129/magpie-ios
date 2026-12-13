@@ -9,13 +9,14 @@ struct NativeWebScreen: View {
   var onOpenPlugins: (() -> Void)? = nil
 
   @State private var showingBrowser = false
+  @StateObject private var pageControls = NativePageControls()
 
   var body: some View {
     NavigationStack {
       ZStack {
         NativeWebAppearance.background.ignoresSafeArea()
         if model.pageURL != nil {
-          NativeMagpieWebView(model: model)
+          NativeMagpieWebView(model: model, pageControls: pageControls)
             .id(model.pageDataStoreIdentifier)
             .accessibilityIdentifier("magpie.web")
           if hasPageFailure {
@@ -90,7 +91,26 @@ struct NativeWebScreen: View {
                 }
               }
             }
-            Section("浏览") {
+            Section("操作") {
+              Button {
+                pageControls.perform(.refresh, model: model)
+              } label: {
+                Label("刷新当前页数据", systemImage: "arrow.clockwise")
+              }
+              .disabled(model.pageURL == nil || model.pageIsLoading)
+              .accessibilityIdentifier("magpie.web.refreshData")
+              Button {
+                pageControls.perform(.search, model: model)
+              } label: {
+                Label("查找设置", systemImage: "magnifyingglass")
+              }
+              .disabled(model.pageURL == nil || model.pageIsLoading)
+              Button {
+                pageControls.perform(.settings, model: model)
+              } label: {
+                Label("网页设置", systemImage: "gearshape")
+              }
+              .disabled(model.pageURL == nil || model.pageIsLoading)
               Button {
                 showingBrowser = true
               } label: {
@@ -98,11 +118,22 @@ struct NativeWebScreen: View {
               }
               .accessibilityIdentifier("magpie.web.browser")
             }
-            Section("Magpie 页面") {
-              Button("智能体") { model.openWebView("agents") }
-              Button("会话") { model.openWebView("sessions") }
-              Button("资源库") { model.openWebView("library") }
-              Button("脱敏") { model.openWebView("masking") }
+            Section("页面操作") {
+              Button {
+                pageControls.perform(.back, model: model)
+              } label: {
+                Label("返回上一页", systemImage: "chevron.backward")
+              }
+              Button("智能体") { pageControls.perform(.agents, model: model) }
+              Button("会话") { pageControls.perform(.sessions, model: model) }
+              Button("资源库") { pageControls.perform(.library, model: model) }
+              Button("制品") { pageControls.perform(.artifacts, model: model) }
+              Button("供应商") { pageControls.perform(.providers, model: model) }
+              Button("路由") { pageControls.perform(.routing, model: model) }
+              Button("路由组") { pageControls.perform(.groups, model: model) }
+              Button("网关") { pageControls.perform(.gateway, model: model) }
+              Button("用量") { pageControls.perform(.usage, model: model) }
+              Button("脱敏") { pageControls.perform(.masking, model: model) }
               Button("插件管理与运行") {
                 if let onOpenPlugins {
                   onOpenPlugins()
@@ -111,11 +142,6 @@ struct NativeWebScreen: View {
                 }
               }
               .accessibilityIdentifier("magpie.web.plugins")
-              Button("供应商") { model.openWebView("providers") }
-              Button("路由") { model.openWebView("routing") }
-              Button("用量") { model.openWebView("usage") }
-              Button("网关") { model.openWebView("gateway") }
-              Button("制品") { model.openWebView("artifacts") }
             }
           } label: {
             HStack(spacing: 3) {
@@ -200,48 +226,8 @@ private enum NativeWebAppearance {
 
 private struct NativeMagpieWebView: UIViewRepresentable {
   @ObservedObject var model: NativeHostModel
-  private static let nativeShellScript = """
-  (() => {
-    const root = document.documentElement;
-    if (!root || root.querySelector('#magpie-ios-native-shell')) return;
-    const style = document.createElement('style');
-    style.id = 'magpie-ios-native-shell';
-    style.textContent = `
-      body.web .top .brand { display: none !important; }
-      @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) and (max-height: 500px) {
-        body.web:not(.panel):not(.side-nav) { --tabbar: 0px !important; padding-bottom: 12px !important; }
-        body.web:not(.panel):not(.side-nav) .top {
-          height: auto !important; min-height: 0 !important; gap: 6px 8px !important;
-          padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)) !important;
-        }
-        body.web:not(.panel):not(.side-nav) .top #nav {
-          position: relative !important; z-index: 1 !important; left: auto !important; right: auto !important;
-          top: auto !important; bottom: auto !important; transform: none !important; order: 99;
-          flex: 0 0 100% !important; width: 100% !important; min-width: 0 !important; max-width: 100% !important;
-          height: 48px !important; padding: 2px 4px !important; gap: 3px !important;
-          overflow-x: auto !important; overflow-y: hidden !important; flex-wrap: nowrap !important;
-          border: .5px solid var(--line) !important; border-radius: 12px !important;
-          background: color-mix(in srgb, var(--bg) 88%, transparent) !important;
-          -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
-        }
-        body.web:not(.panel):not(.side-nav) .top #nav > button {
-          display: inline-flex !important; flex: 0 0 auto !important; width: auto !important;
-          min-width: max-content !important; height: 44px !important; padding: 0 12px !important;
-          flex-direction: row !important; justify-content: center !important; gap: 6px !important;
-          border-radius: 9px !important; font-size: 13px !important; line-height: 1.25 !important;
-        }
-        body.web:not(.panel):not(.side-nav) .top #nav .nav-ic {
-          display: block !important; flex: none !important; width: 16px !important; height: 16px !important;
-        }
-        body.web:not(.panel):not(.side-nav) .top #nav > button > span {
-          display: inline-block !important; max-width: none !important; overflow: visible !important;
-          text-overflow: clip !important; white-space: nowrap !important;
-        }
-      }
-    `;
-    root.appendChild(style);
-  })();
-  """
+  @ObservedObject var pageControls: NativePageControls
+  private static let nativeShellScript = NativePageControls.shellScript
 
   func makeCoordinator() -> Coordinator {
     Coordinator(model: model)
@@ -265,6 +251,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     webView.isOpaque = false
     webView.backgroundColor = .systemBackground
     context.coordinator.attach(webView)
+    pageControls.webView = webView
     return webView
   }
 

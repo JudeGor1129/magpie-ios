@@ -25,7 +25,7 @@
     <dict><key>CFBundleURLName</key><string>ai.usemagpie.import</string><key>CFBundleURLSchemes</key><array><string>magpie</string></array></dict>
     <dict><key>CFBundleURLName</key><string>ai.usemagpie.login</string><key>CFBundleURLSchemes</key><array><string>magpie-ios-login</string></array></dict>
   </array>
-  <key>NSLocalNetworkUsageDescription</key><string>用于连接局域网 Magpie 实例，或在你主动启用时允许局域网设备访问本机网关。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>用于连接局域网 Magpie 实例，以及在你开启共享后，允许同一 Wi-Fi 或个人热点中的设备访问本机管理网页或 API 网关。</string>
   <key>NSMicrophoneUsageDescription</key><string>仅在你选择录音时，用于语音转写或听写。</string>
   <key>NSCameraUsageDescription</key><string>仅在你选择相机时，为网页或资源库条目拍摄图片。</string>
   <key>NSPhotoLibraryUsageDescription</key><string>仅在你选择照片时，用于上传所选图片。</string>

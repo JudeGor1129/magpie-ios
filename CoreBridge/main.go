@@ -98,6 +98,7 @@ func configure(root string) error {
 		return errors.New("cannot save mobile settings")
 	}
 	savedGateway = loadGatewayConfig()
+	savedWebShare = loadWebShareConfig()
 	var address string
 	var err error
 	address, err = reserveGatewayAddress("127.0.0.1", savedGateway.Port)
@@ -185,6 +186,8 @@ func MagpieStop() {
 		}
 	}()
 	closeLAN()
+	closeWebShare()
+	webShareStatusError = ""
 	if runtimeWeb != nil {
 		runtimeWeb.Close()
 		runtimeWeb = nil

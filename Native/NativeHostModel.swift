@@ -122,12 +122,25 @@ final class NativeHostModel: ObservableObject {
   @Published private(set) var revealedLocalGatewayAPIKey: String?
   @Published private(set) var isConfiguringLocalGateway = false
   @Published var backgroundGraceEnabled: Bool {
-    didSet { UserDefaults.standard.set(backgroundGraceEnabled, forKey: "backgroundGraceEnabled") }
+    didSet {
+      UserDefaults.standard.set(backgroundGraceEnabled, forKey: "backgroundGraceEnabled")
+      if backgroundGraceEnabled {
+        beginBackgroundGraceIfNeeded(for: .localWork)
+      } else {
+        endBackgroundGrace()
+      }
+    }
+  }
+  @Published var keepScreenAwakeForLocalService: Bool {
+    didSet {
+      UserDefaults.standard.set(keepScreenAwakeForLocalService, forKey: "keepScreenAwakeForLocalService")
+      applyIdleTimerPolicy()
+    }
   }
 
   private let systemLogin: NativeSystemLogin = NativeSystemLogin()
+  let webShare = NativeWebShareModel()
   private var keyRequest: Int = 0
-  private var backgroundGeneration: Int = 0
   private let credentialVault = NativeCredentialVault()
   private let repository: NativeConnectionRepository
   private let storageRoot: URL
@@ -137,13 +150,18 @@ final class NativeHostModel: ObservableObject {
   private var selectedDocumentHasAccess = false
   private var pendingWebView: String?
   private var localWebSessionReady = false
-  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+  private var sceneIsActive = false
+  private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
+  private var backgroundExecution = NativeBackgroundExecutionWindow()
+  private var backgroundExecutionPurpose: NativeBackgroundExecutionPurpose?
+  private var backgroundAttemptedThisActivation = false
 
   init() {
     let environment: [String: String] = ProcessInfo.processInfo.environment
     let testing: Bool = environment["MAGPIE_UI_TEST"] != nil
     isUITest = testing
     backgroundGraceEnabled = !testing && (UserDefaults.standard.object(forKey: "backgroundGraceEnabled") as? Bool ?? true)
+    keepScreenAwakeForLocalService = !testing && (UserDefaults.standard.object(forKey: "keepScreenAwakeForLocalService") as? Bool ?? false)
     let fileManager: FileManager = FileManager.default
     let baseURL: URL
     if testing {
@@ -158,13 +176,16 @@ final class NativeHostModel: ObservableObject {
     let connectionRepository: NativeConnectionRepository = NativeConnectionRepository(rootURL: baseURL)
     repository = connectionRepository
     remoteConnections = testing ? [] : connectionRepository.load()
+    webShare.onConfigurationFinished = { [weak self] in
+      self?.endBackgroundGraceIfLocalWorkIsComplete()
+    }
   }
 
   var foregroundNotice: String? {
     guard localState == .running else { return nil }
     return backgroundGraceEnabled
-      ? "后台仅申请一次有限处理时间；iOS 仍可能暂停本地服务。"
-      : "后台有限处理已关闭；本地服务仅保证前台运行。"
+      ? "本机页面加载、共享网页请求、配置写入或系统浏览器交接时，最多申请一次 25 秒处理时间；iOS 仍可提前暂停服务。"
+      : "后台有限处理已关闭；本机服务仅保证前台运行。"
   }
 
   var currentPageStatus: String {
@@ -210,8 +231,9 @@ final class NativeHostModel: ObservableObject {
           self.localState = .running
           self.refreshLocalGatewayInfo()
           self.pageMessage = "正在加载本地 Magpie 页面。"
+          self.applyIdleTimerPolicy()
           if self.appActivity == .background {
-            self.beginBackgroundGraceIfNeeded()
+            self.beginBackgroundGraceIfNeeded(for: .localWork)
           }
         case .failure(let failure):
           self.localState = .failed(failure.message)
@@ -226,11 +248,13 @@ final class NativeHostModel: ObservableObject {
     guard localState == .running || localState == .starting || isFailure else { return }
     startGeneration += 1
     endBackgroundGrace()
+    webShare.reset()
     hideLocalGatewayAPIKey()
     localGatewayInfo = NativeLocalGatewayInfo()
     systemLogin.cancel()
     let keepRemotePage = pageIsRemote
     localState = .stopping
+    applyIdleTimerPolicy()
     if !keepRemotePage {
       pageURL = nil
       pageIsLoading = false
@@ -251,45 +275,132 @@ final class NativeHostModel: ObservableObject {
   func updateActivity(_ phase: ScenePhase) {
     switch phase {
     case .active:
+      sceneIsActive = true
       appActivity = .foreground
       endBackgroundGrace()
+      backgroundAttemptedThisActivation = false
+      webShare.refreshIfEnabled()
       refreshLocalGatewayInfo()
-      if localState == .running, pageURL == nil, let localURL {
+      if case .restoreMissingLocalPage = NativeLifecyclePolicy.foregroundPageAction(
+        currentPageExists: pageURL != nil,
+        localPageCanBeRestored: localState == .running && localURL != nil
+      ), let localURL {
         pageURL = localURL
       }
+      applyIdleTimerPolicy()
     case .background:
+      sceneIsActive = false
       appActivity = .background
+      webShare.hideKey()
       hideLocalGatewayAPIKey()
-      beginBackgroundGraceIfNeeded()
+      applyIdleTimerPolicy()
+      beginBackgroundGraceIfNeeded(for: .localWork)
     case .inactive:
+      sceneIsActive = false
+      webShare.hideKey()
       hideLocalGatewayAPIKey()
+      applyIdleTimerPolicy()
     @unknown default:
       break
     }
   }
 
-  private func beginBackgroundGraceIfNeeded() {
-    guard backgroundGraceEnabled, localState == .running, backgroundTask == .invalid else { return }
-    backgroundGeneration += 1
-    let generation: Int = backgroundGeneration
-    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Magpie current gateway work") { [weak self] in
-      Task { @MainActor [weak self] in
-        guard let self, generation == self.backgroundGeneration else { return }
-        self.endBackgroundGrace()
-        self.notice = "iOS 已结束本次有限后台运行；本机网关可能暂停，请回到前台或使用远程实例。"
-      }
+  func openInSystemBrowser(_ url: URL, fromLocalPage: Bool) {
+    if fromLocalPage {
+      prepareSystemBrowserHandoff(fromLocalPage: true)
     }
-    if backgroundTask == .invalid {
-      notice = "iOS 未授予后台执行时间；本机网关可能暂停。"
+    UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+      guard !opened, let self else { return }
+      self.finishSystemBrowserHandoff()
+      self.notice = "系统无法打开该链接。"
     }
   }
 
+  private var hasPendingLocalWork: Bool {
+    NativeLifecyclePolicy.hasPendingLocalWork(
+      localServiceIsRunning: localState == .running,
+      pageIsLocal: !pageIsRemote,
+      pageIsLoading: pageIsLoading,
+      configurationWriteActive: isConfiguringLocalGateway || webShare.isConfiguring,
+      pluginImportActive: isImportingLocalPlugin,
+      sharedWebRequestActive: MagpieWebShareBusy() != 0
+    )
+  }
+
+  private func beginBackgroundGraceIfNeeded(
+    for purpose: NativeBackgroundExecutionPurpose,
+    allowForegroundHandoff: Bool = false
+  ) {
+    let isHandoff = purpose == .systemBrowserHandoff && allowForegroundHandoff && sceneIsActive
+    let canBegin = NativeLifecyclePolicy.canBeginBackgroundExecution(
+      backgroundGraceEnabled: backgroundGraceEnabled,
+      localServiceIsRunning: localState == .running,
+      appIsBackgrounded: appActivity == .background,
+      hasPendingLocalWork: hasPendingLocalWork,
+      isSystemBrowserHandoff: isHandoff,
+      alreadyAttemptedThisActivation: backgroundAttemptedThisActivation
+    )
+    guard canBegin, !backgroundExecution.isActive, let generation = backgroundExecution.begin() else { return }
+    backgroundAttemptedThisActivation = true
+    backgroundExecutionPurpose = purpose
+    let identifier = UIApplication.shared.beginBackgroundTask(withName: purpose == .localWork ? "Magpie local request" : "Magpie browser handoff") { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.expireBackgroundGrace(generation: generation)
+      }
+    }
+    guard identifier != .invalid else {
+      _ = backgroundExecution.finish(generation: generation)
+      backgroundExecutionPurpose = nil
+      notice = "iOS 未授予本次有限后台处理时间；共享服务可能暂停。"
+      return
+    }
+    backgroundTaskIdentifier = identifier
+    DispatchQueue.main.asyncAfter(deadline: .now() + NativeLifecyclePolicy.maximumBackgroundExecutionDuration) { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.expireBackgroundGrace(generation: generation)
+      }
+    }
+  }
+
+  private func expireBackgroundGrace(generation: Int) {
+    guard finishBackgroundGrace(generation: generation) else { return }
+    notice = "本次有限后台处理时间已结束；iOS 可能暂停本机共享服务。"
+  }
+
+  private func endBackgroundGraceIfLocalWorkIsComplete() {
+    guard backgroundExecutionPurpose == .localWork, !hasPendingLocalWork,
+          let generation = backgroundExecution.activeGeneration else { return }
+    _ = finishBackgroundGrace(generation: generation)
+  }
+
+  private func finishSystemBrowserHandoff() {
+    guard backgroundExecutionPurpose == .systemBrowserHandoff,
+          let generation = backgroundExecution.activeGeneration else { return }
+    _ = finishBackgroundGrace(generation: generation)
+  }
+
+  private func finishBackgroundGrace(generation: Int) -> Bool {
+    guard backgroundExecution.finish(generation: generation) else { return false }
+    let identifier = backgroundTaskIdentifier
+    backgroundTaskIdentifier = .invalid
+    backgroundExecutionPurpose = nil
+    if identifier != .invalid {
+      UIApplication.shared.endBackgroundTask(identifier)
+    }
+    return true
+  }
+
   private func endBackgroundGrace() {
-    guard backgroundTask != .invalid else { return }
-    let task: UIBackgroundTaskIdentifier = backgroundTask
-    backgroundGeneration += 1
-    backgroundTask = .invalid
-    UIApplication.shared.endBackgroundTask(task)
+    guard let generation = backgroundExecution.activeGeneration else { return }
+    _ = finishBackgroundGrace(generation: generation)
+  }
+
+  private func applyIdleTimerPolicy() {
+    UIApplication.shared.isIdleTimerDisabled = NativeLifecyclePolicy.shouldDisableIdleTimer(
+      preferenceEnabled: keepScreenAwakeForLocalService,
+      appIsForeground: sceneIsActive,
+      localServiceIsRunning: localState == .running
+    )
   }
 
   func openLocalView(_ view: String) {
@@ -313,7 +424,7 @@ final class NativeHostModel: ObservableObject {
   }
 
   func openWebView(_ view: String) {
-    guard ["agents", "sessions", "library", "providers", "routing", "usage", "gateway", "artifacts", "plugins", "masking"].contains(view) else { return }
+    guard let command = NativePageCommand(rawValue: view), command.isPage else { return }
     guard let currentURL = pageURL else {
       pendingWebView = view
       return
@@ -377,12 +488,14 @@ final class NativeHostModel: ObservableObject {
     if let requestedView = pendingWebView {
       openWebView(requestedView)
     }
+    endBackgroundGraceIfLocalWorkIsComplete()
   }
 
   func pageDidFail(_ error: Error) {
     pageIsLoading = false
     pageProgress = 0
     pageMessage = "无法加载 Magpie 页面，请检查连接后重试。"
+    endBackgroundGraceIfLocalWorkIsComplete()
   }
 
   func reloadPage() {
@@ -600,6 +713,7 @@ final class NativeHostModel: ObservableObject {
       Task { @MainActor [weak self] in
         guard let self else { return }
         self.isConfiguringLocalGateway = false
+        self.endBackgroundGraceIfLocalWorkIsComplete()
         guard self.localState == .running else { return }
         switch result {
         case .success(let info):
@@ -666,6 +780,7 @@ final class NativeHostModel: ObservableObject {
       Task { @MainActor [weak self] in
         guard let self else { return }
         self.isImportingLocalPlugin = false
+        self.endBackgroundGraceIfLocalWorkIsComplete()
         switch result {
         case .success(let outcome):
           self.openLocalView("plugins")
@@ -730,15 +845,28 @@ final class NativeHostModel: ObservableObject {
   func beginSystemLogin() {
     guard canUseSystemLogin, let url = pendingExternalURL else { return }
     pendingExternalURL = nil
-    systemLogin.open(url) { [weak self] message in self?.notice = message }
+    prepareSystemBrowserHandoff(fromLocalPage: true)
+    systemLogin.open(url) { [weak self] message in
+      guard let self else { return }
+      self.finishSystemBrowserHandoff()
+      self.notice = message
+    }
   }
 
   func confirmExternalURL() {
     guard let url = pendingExternalURL else { return }
     pendingExternalURL = nil
-    UIApplication.shared.open(url, options: [:]) { [weak self] opened in
-      if !opened { self?.notice = "系统无法打开该链接。" }
-    }
+    openInSystemBrowser(url, fromLocalPage: !pageIsRemote && localState == .running)
+  }
+
+  private func prepareSystemBrowserHandoff(fromLocalPage: Bool) {
+    guard NativeLifecyclePolicy.canPrepareSystemBrowserHandoff(
+      backgroundGraceEnabled: backgroundGraceEnabled,
+      appIsForeground: sceneIsActive,
+      localServiceIsRunning: localState == .running,
+      sourceIsLocal: fromLocalPage
+    ) else { return }
+    beginBackgroundGraceIfNeeded(for: .systemBrowserHandoff, allowForegroundHandoff: true)
   }
 
   func cancelExternalURL() {

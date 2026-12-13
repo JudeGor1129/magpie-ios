@@ -133,6 +133,10 @@ def prepare(source: Path | None) -> None:
     }
     if err := access.ConfigureLAN(in.On, in.NewKey); err != nil {''')
   write("internal/provider/ios_mobile_login.go", (REPOSITORY / "CoreBridge" / "overlay" / "mobile_login.go").read_text())
+  replace("internal/gui/web.go", '\tkey                 string\n', '\tkey                 string\n\tiosPage             http.Handler\n')
+  replace("internal/gui/web.go", '\tw.srv = &http.Server{\n\t\tHandler:           webServed(port, key, where, box, Handler(webHost{quit}, startBackend())),\n', '\tpage := Handler(webHost{quit}, startBackend())\n\tw.iosPage = page\n\tw.srv = &http.Server{\n\t\tHandler:           webServed(port, key, where, box, page),\n')
+  write("internal/gui/ios_web_share.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_web_share.go").read_text())
+  write("internal/gui/ios_web_share_test.go", (REPOSITORY / "CoreBridge" / "overlay" / "web_share_test.go").read_text())
   replace("internal/provider/signin.go", "type signInFlow struct {", "type signInFlow struct {\n  iosLogin bool")
   for file, count in [("signin.go", 2), ("chatgpt_api.go", 1)]:
     replace("internal/provider/" + file, 'signInPage(w, true, ', 'if s.iosReturn(w) { return }\n  signInPage(w, true, ', count)
@@ -157,9 +161,10 @@ def prepare(source: Path | None) -> None:
   bridge: Path = DESTINATION / "cmd" / "magpieios"
   bridge.mkdir(parents=True, exist_ok=True)
   filename: str
-  for filename in ("main.go", "lan.go", "log.go", "startup.go", "plugins.go", "free.c"):
+  for filename in ("main.go", "lan.go", "web_share.go", "log.go", "startup.go", "plugins.go", "free.c"):
     shutil.copyfile(REPOSITORY / "CoreBridge" / filename, bridge / filename)
   shutil.copyfile(REPOSITORY / "CoreBridge" / "lan_test.go", bridge / "lan_test.go")
+  shutil.copyfile(REPOSITORY / "CoreBridge" / "web_share_test.go", bridge / "web_share_test.go")
   shutil.copyfile(REPOSITORY / "CoreBridge" / "overlay" / "plugin_import_test.go", bridge / "plugin_import_test.go")
   include: Path = REPOSITORY / "build" / "core" / "include"
   include.mkdir(parents=True, exist_ok=True)
