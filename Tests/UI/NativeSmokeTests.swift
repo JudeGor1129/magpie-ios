@@ -211,7 +211,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(library.waitForExistence(timeout: 10))
     library.tap()
     assertPage("资源库", in: app)
-    let menu: XCUIElement = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "资源库:", "Library:")).firstMatch
+    let menu: XCUIElement = web.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "资源库:", "Library:")).firstMatch
     XCTAssertTrue(menu.waitForExistence(timeout: 20))
     menu.tap()
     let sections: [String] = ["指令", "记忆", "MCP 服务", "技能", "钩子", "环境变量", "子智能体", "斜杠命令", "规则", "Claude 插件", "RTK", "billion-context", "context-mode", "Pi 包", "omp 插件"]
