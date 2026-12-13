@@ -67,11 +67,17 @@ next:
 			out[i].Have = l.haveServer(&out[i].server)
 		}
 	}''', "", '''\tif l, lerr := loadLocked(); lerr == nil && len(out) > 0 {
-		have := make(map[string]string, len(l.MCP))
-		for _, s := range slices.Backward(l.MCP) {
-			have[serverKey(s)] = s.Name
-		}
-		for i := range out {
-			out[i].Have = have[serverKey(&out[i].server)]
+		if len(l.MCP) == 0 {
+			for i := range out {
+				out[i].Have = ""
+			}
+		} else {
+			have := make(map[string]string, len(l.MCP))
+			for _, s := range slices.Backward(l.MCP) {
+				have[serverKey(s)] = s.Name
+			}
+			for i := range out {
+				out[i].Have = have[serverKey(&out[i].server)]
+			}
 		}
 	}''')
