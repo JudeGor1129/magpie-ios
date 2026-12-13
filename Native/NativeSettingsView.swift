@@ -28,7 +28,8 @@ struct NativeSettingsScreen: View {
             .accessibilityIdentifier("magpie.settings.backgroundGrace")
           Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
             .accessibilityIdentifier("magpie.settings.keepAwake")
-          Text("保持亮屏仅在前台生效。离开 App 时，普通后台任务最多延续 25 秒，实际时长由 iOS 决定。")
+          NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+          Text("静音播放和定位会增加耗电。定位使用低精度更新，不记录或上传位置。iOS 仍可能暂停服务。")
             .font(.footnote).foregroundStyle(.secondary)
           NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
         }
@@ -66,9 +67,9 @@ struct NativeSettingsScreen: View {
         }
 
         Section("插件运行") {
-          Text("Magpie 主界面左上角实例菜单中的“插件管理与运行”打开插件面板。本机可运行编译内置的 Go 插件，以及由 moejs 执行、导出受支持钩子或策略的网关中间件。")
+          Text("左上角菜单 → 插件管理与运行 → 导入插件。本机支持 Go 插件、网关中间件、兼容的 Bun 请求钩子和 OpenCode 工具。")
             .font(.footnote)
-          Text("moejs 不提供 Node/Bun API，且本机导入仅支持受限的单文件中间件。OpenCode/pi、异步钩子、插件工具和页面服务需由远程实例运行；npm/Git 安装器也需要远程主机提供 Bun。请先在“连接”中保存远程实例，再到插件面板选择“远程实例”。")
+          Text("单文件脚本使用内置解释器。依赖完整 Bun、npm 或桌面进程的插件请用远程实例。")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
@@ -89,6 +90,7 @@ struct NativeSettingsScreen: View {
       }
       .magpiePage()
       .navigationTitle("设置")
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItemGroup(placement: .keyboard) {
           Spacer()

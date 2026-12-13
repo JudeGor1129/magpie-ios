@@ -64,6 +64,8 @@ jobs:
         run: bash ci/full/prepare.sh build
       - name: Test local plugins, HTTPS web sharing and gateway requests
         run: bash ci/full/test-plugins.sh
+      - name: Compare original and mobile library algorithms
+        run: python3 ci/full/bench-mobile.py
       - name: Simulator unit and UI test gate
         run: bash ci/test-ios.sh
       - name: Collect simulator screenshots
@@ -79,6 +81,8 @@ jobs:
             build/full/tests/summary.json
             build/full/tests/plugin-summary.json
             build/full/tests/legacy.json
+            build/full/tests/bench-mobile.json
+            build/full/tests/bench-mobile.log
           if-no-files-found: ignore
           retention-days: 7
       - name: Archive and package unsigned IPA for local signing

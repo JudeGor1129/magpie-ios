@@ -19,26 +19,28 @@ enum NativePluginFileError: Error, Equatable, LocalizedError {
     case .invalidFilename:
       return "文件名无效，或文件名过长。"
     case .unsupportedExtension:
-      return "仅支持 .middleware.js、.middleware.mjs、.gateway.js 或 .gateway.mjs 文件。"
+      return "请选择单文件中间件、.hooks、.tools 或 .plugin 脚本。"
     case .empty:
-      return "中间件源码文件为空。"
+      return "插件源码文件为空。"
     case .tooLarge:
-      return "中间件源码不能超过 1 MiB。"
+      return "插件源码不能超过 1 MiB。"
     case .invalidUTF8:
-      return "中间件源码必须是有效的 UTF-8 文本。"
+      return "插件源码必须是有效的 UTF-8 文本。"
     case .containsNUL:
-      return "中间件源码不能包含 NUL 字符。"
+      return "插件源码不能包含 NUL 字符。"
     }
   }
 }
 
 enum NativePluginFilePolicy {
   static let maximumByteCount = 1_048_576
-  private static let suffixes = [".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs"]
+  private static let suffixes: [String] = [".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs"] + ["hooks", "tools", "plugin"].flatMap { kind in
+    ["js", "mjs", "ts", "mts"].map { ext in ".\(kind).\(ext)" }
+  }
 
   static func validateFilename(_ fileName: String) throws {
     guard !fileName.isEmpty, fileName.utf8.count <= 128,
-          !fileName.contains("/"), !fileName.contains("\\"),
+          !fileName.contains("/"), !fileName.contains("\\"), !fileName.contains(":"),
           fileName.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) else {
       throw NativePluginFileError.invalidFilename
     }
@@ -136,7 +138,7 @@ struct NativePluginsScreen: View {
 
   private func importLocalPluginFile(_ url: URL) {
     guard model.localState == .running else {
-      model.setNotice("请先启动本机 Magpie 服务，再导入中间件。")
+      model.setNotice("请先启动本机 Magpie 服务，再导入插件。")
       return
     }
     guard url.startAccessingSecurityScopedResource() else {
@@ -173,7 +175,7 @@ struct NativePluginsScreen: View {
         Label(model.localState.title, systemImage: localStatusSymbol)
           .font(.subheadline.weight(.semibold))
           .accessibilityIdentifier("magpie.plugins.localStatus")
-        Text("本机可运行随 App 编译的 Go 插件，以及由 moejs 执行且导出本机支持钩子的网关中间件。moejs 不提供 Node/Bun API；OpenCode/pi、异步钩子、插件工具和页面服务需由远程实例运行。npm/Git 是上游安装器，使用它们安装插件也需要远程主机提供 Bun。")
+        Text("本机支持内置 Go 插件、网关中间件、兼容的 Bun 请求钩子和 OpenCode 工具。完整 Bun、npm 依赖和桌面进程需要远程实例。")
           .font(.footnote)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -181,7 +183,7 @@ struct NativePluginsScreen: View {
           Button {
             showingLocalPluginImporter = true
           } label: {
-            Label("导入本机中间件", systemImage: "square.and.arrow.down")
+            Label("导入插件", systemImage: "square.and.arrow.down")
           }
           .buttonStyle(.bordered)
           .disabled(model.localState != .running || model.isImportingLocalPlugin)
@@ -191,7 +193,7 @@ struct NativePluginsScreen: View {
               .font(.caption)
           }
         }
-        Text("仅支持 UTF-8 单文件 .middleware.js、.middleware.mjs、.gateway.js 或 .gateway.mjs，最大 1 MiB；需导出本机支持的钩子或策略，不能依赖 npm 包或文件外模块。")
+        Text("UTF-8 单文件，最多 1 MiB。支持 .middleware 和 .gateway 的 JS、MJS 文件，以及 .hooks、.tools 和 .plugin 的 JS、MJS、TS、MTS 文件。仅导入可信来源的插件。")
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -188,5 +189,38 @@ func TestIOSPluginImportAcceptsDefaultHooksStrategiesAndUsage(t *testing.T) {
 	}
 	if middleware.On() != len(cases) {
 		t.Fatalf("middleware count = %d, want %d", middleware.On(), len(cases))
+	}
+}
+
+func TestIOSBunHooksTypeScriptExecutes(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `export function onRequest(body: Record<string, unknown>) { body.native = "hooks-ts"; return body; }`
+	_, err := importIOSPlugin("native.hooks.ts", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	run := plugin.GatewayBegin(ctx, []byte(`{"model":"gpt-test"}`), plugin.GatewayContext{Protocol: "openai", Model: "gpt-test"})
+	if run == nil {
+		t.Fatal("TypeScript request hook was not discovered")
+	}
+	var got map[string]any
+	if err := json.Unmarshal(run.Body, &got); err != nil || got["native"] != "hooks-ts" {
+		t.Fatalf("TypeScript request hook output = %s, error = %v", run.Body, err)
+	}
+	run.Finish(ctx, nil, true)
+	run.Close()
+}
+
+func TestIOSBunToolsTypeScriptExecutes(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `import { tool } from "@opencode-ai/plugin"; export default async () => ({ tool: { echo: tool({ description: "Echo", args: { text: tool.schema.string() }, async execute({ text }) { return text; } }) } });`
+	imported, err := importIOSPlugin("native.tools.ts", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := plugin.RunTool(context.Background(), imported.Spec, "echo", json.RawMessage(`{"text":"tools-ts"}`), "native-test")
+	if err != nil || answer.Text != "tools-ts" {
+		t.Fatalf("TypeScript tool output = %+v, error = %v", answer, err)
 	}
 }

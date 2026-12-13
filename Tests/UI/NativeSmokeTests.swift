@@ -5,6 +5,90 @@ final class NativeSmokeTests: XCTestCase {
     continueAfterFailure = false
   }
 
+  private func capture(_ app: XCUIApplication, _ name: String) {
+    let image = XCTAttachment(screenshot: app.screenshot())
+    image.name = name
+    image.lifetime = .keepAlways
+    add(image)
+  }
+
+  private func assertPage(_ title: String, in app: XCUIApplication) {
+    let heading = app.staticTexts["magpie.web.pageTitle"].firstMatch
+    XCTAssertTrue(heading.waitForExistence(timeout: 15))
+    XCTAssertTrue(heading.wait(for: \.label, toEqual: title, timeout: 20))
+    XCTAssertFalse(heading.frame.isEmpty)
+    XCTAssertTrue(app.frame.intersects(heading.frame))
+  }
+
+  func testPageMenuWebNavigationBackAndReload() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "dark"
+    app.launch()
+    let web = app.webViews.firstMatch
+    let reload = app.buttons["magpie.web.refresh"].firstMatch
+    let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
+    XCTAssertTrue(web.waitForExistence(timeout: 60))
+    XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    assertPage("供应商", in: app)
+    XCTAssertFalse(web.staticTexts["没有找到 Agent"].exists)
+    XCTAssertFalse(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "安装其他 Agent")).firstMatch.exists)
+    menu.tap()
+    XCTAssertTrue(app.buttons["供应商"].firstMatch.waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["智能体"].exists)
+    capture(app, "Magpie-Local-Providers-Menu")
+    app.buttons["路由"].firstMatch.tap()
+    assertPage("路由", in: app)
+    checkRoutingLinks(in: app)
+  }
+
+  private func checkRoutingLinks(in app: XCUIApplication) {
+    let web = app.webViews.firstMatch
+    let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
+    let settings = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR identifier == %@", "设置", "rtToSet")).firstMatch
+    XCTAssertTrue(settings.waitForExistence(timeout: 15))
+    settings.tap()
+    assertPage("网页设置", in: app)
+    capture(app, "Magpie-Web-Settings")
+    menu.tap()
+    app.buttons["返回上一页"].firstMatch.tap()
+    assertPage("路由", in: app)
+    let groups = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR identifier == %@", "路由组", "rtToGroups")).firstMatch
+    XCTAssertTrue(groups.waitForExistence(timeout: 15))
+    groups.tap()
+    assertPage("路由组", in: app)
+    let reload = app.buttons["magpie.web.refresh"].firstMatch
+    reload.tap()
+    XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    assertPage("路由组", in: app)
+    menu.tap()
+    XCTAssertTrue(app.buttons["路由组"].firstMatch.waitForExistence(timeout: 10))
+    capture(app, "Magpie-Groups-Menu-After-Reload")
+    app.buttons["供应商"].firstMatch.tap()
+    assertPage("供应商", in: app)
+  }
+
+  func testInlineTitlesStayVisibleOnTabChangesAndScroll() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "dark"
+    app.launch()
+    XCTAssertTrue(app.buttons["magpie.web.refresh"].firstMatch.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    for name in ["连接", "设置"] {
+      app.tabBars.buttons[name].tap()
+      let bar = app.navigationBars[name].firstMatch
+      let title = bar.staticTexts[name].firstMatch
+      XCTAssertTrue(title.waitForExistence(timeout: 10))
+      XCTAssertTrue(bar.frame.contains(CGPoint(x: title.frame.midX, y: title.frame.midY)))
+      capture(app, "Magpie-\(name)-Inline")
+      app.swipeUp()
+      XCTAssertTrue(title.waitForExistence(timeout: 5))
+      XCTAssertTrue(bar.frame.contains(CGPoint(x: title.frame.midX, y: title.frame.midY)))
+    }
+    app.tabBars.buttons["Magpie"].tap()
+    assertPage("供应商", in: app)
+  }
+
   func testDarkStartAndLocalUsage() {
     let app: XCUIApplication = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
@@ -74,7 +158,9 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(localPluginImport.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(app.buttons["magpie.plugins.dismiss"].exists)
     XCTAssertTrue(localPluginImport.isEnabled)
-    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "moejs 不提供 Node/Bun API")).firstMatch.exists)
+    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Bun 请求钩子")).firstMatch.exists)
+    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "完整 Bun")).firstMatch.exists)
+    capture(app, "Magpie-Local-Plugins")
     app.segmentedControls.buttons["远程实例"].tap()
     XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
     app.segmentedControls.buttons["本机"].tap()
@@ -109,5 +195,33 @@ final class NativeSmokeTests: XCTestCase {
     settingsScreenshot.name = "Magpie 手机版后台与局域网设置"
     settingsScreenshot.lifetime = .keepAlways
     add(settingsScreenshot)
+  }
+
+  func testMobileLibraryExposesAllFifteenSections() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "dark"
+    app.launch()
+    let web = app.webViews.firstMatch
+    let reload = app.buttons["magpie.web.refresh"].firstMatch
+    XCTAssertTrue(web.waitForExistence(timeout: 60))
+    XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    app.buttons["magpie.web.instanceMenu"].tap()
+    let library: XCUIElement = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "magpie.web.library", "资源库")).firstMatch
+    XCTAssertTrue(library.waitForExistence(timeout: 10))
+    library.tap()
+    assertPage("资源库", in: app)
+    let menu: XCUIElement = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "资源库:", "Library:")).firstMatch
+    XCTAssertTrue(menu.waitForExistence(timeout: 20))
+    menu.tap()
+    let sections: [String] = ["指令", "记忆", "MCP 服务", "技能", "钩子", "环境变量", "子智能体", "斜杠命令", "规则", "Claude 插件", "RTK", "billion-context", "context-mode", "Pi 包", "omp 插件"]
+    for section: String in sections {
+      let item: XCUIElement = web.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", section)).firstMatch
+      XCTAssertTrue(item.waitForExistence(timeout: 10), "缺少资源库分区：\(section)")
+    }
+    capture(app, "Magpie-Mobile-Library-15-Sections")
+    web.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "环境变量")).firstMatch.tap()
+    XCTAssertTrue(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "仅可复制或导出变量名")).firstMatch.waitForExistence(timeout: 15))
+    capture(app, "Magpie-Mobile-Library-Environment")
   }
 }

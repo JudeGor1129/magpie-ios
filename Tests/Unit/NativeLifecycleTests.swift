@@ -136,8 +136,16 @@ final class NativeLifecycleTests: XCTestCase {
     ))
   }
 
-  func testBackgroundExecutionHasAShortFiniteCap() {
-    XCTAssertEqual(NativeLifecyclePolicy.maximumBackgroundExecutionDuration, 25)
-    XCTAssertLessThanOrEqual(NativeLifecyclePolicy.maximumBackgroundExecutionDuration, 30)
+  func testSystemBudgetAndUnknownBudgetFallback() {
+    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: 75, elapsed: 26), 73.5)
+    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: 1, elapsed: 1), 0)
+    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: .greatestFiniteMagnitude, elapsed: 8), 17)
+    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: .infinity, elapsed: 30), 0)
+  }
+
+  func testUnknownBackgroundBudgetUsesFiniteFallback() {
+    XCTAssertEqual(NativeLifecyclePolicy.fallbackBackgroundExecutionDuration, 25)
+    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: .greatestFiniteMagnitude, elapsed: 8), 17)
+    XCTAssertLessThanOrEqual(NativeLifecyclePolicy.fallbackBackgroundExecutionDuration, 30)
   }
 }

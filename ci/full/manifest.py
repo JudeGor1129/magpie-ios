@@ -48,10 +48,14 @@ def main() -> None:
   native_summary: dict[str, Any] = json.loads(Path('build/full/tests/summary.json').read_text())
   native_counts: dict[str, int] = {key: int(native_summary.get(field, 0)) for key, field in {'passed': 'passedTests', 'failed': 'failedTests', 'skipped': 'skippedTests'}.items()}
   plugin_summary: dict[str, Any] = json.loads(Path('build/full/tests/plugin-summary.json').read_text())
-  if native_counts['passed'] < 41 or native_counts['failed'] or native_counts['skipped']:
+  if native_counts['passed'] < 52 or native_counts['failed'] or native_counts['skipped']:
     raise SystemExit('Native regression gate did not pass')
-  if int(plugin_summary.get('passed', 0)) < 3 or plugin_summary.get('failed') or plugin_summary.get('skipped'):
-    raise SystemExit('Real middleware execution regression gate did not pass')
+  required_plugins: set[str] = set(plugin_summary.get('required', []))
+  if len(required_plugins) < 18 or not required_plugins.issubset(set(plugin_summary.get('tests', []))) or int(plugin_summary.get('passed', 0)) < 30 or plugin_summary.get('failed') or plugin_summary.get('skipped'):
+    raise SystemExit('Local plugin and resource library regression gate did not pass')
+  benchmark: dict[str, Any] = json.loads(Path('build/full/tests/bench-mobile.json').read_text())
+  if benchmark.get('upstream') != revision or benchmark.get('base_commit') != '5ab044d' or benchmark.get('parity') is not True or len(benchmark.get('cases', {})) != 8:
+    raise SystemExit('Algorithm benchmark evidence is incomplete or uses the wrong baseline')
   sha: str = hashlib.sha256(ipa.read_bytes()).hexdigest()
   manifest: dict[str, Any] = {
     'schema': 1,
@@ -65,7 +69,7 @@ def main() -> None:
     'signing': 'unsigned',
     'directly_installable': False,
     'local_certificate_signing_required': True,
-    'verification': {'native_simulator': native_counts, 'local_middleware_host': plugin_summary, 'signed_device': False, 'remote_plugin_execution': 'not validated'},
+    'verification': {'native_simulator': native_counts, 'local_middleware_host': plugin_summary, 'algorithm_benchmark': benchmark, 'signed_device': False, 'remote_plugin_execution': 'not validated'},
     'sha256': sha,
     'xcode': command('xcodebuild', '-version'),
     'go': command('go', 'version'),

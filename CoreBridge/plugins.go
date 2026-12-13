@@ -22,11 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 
-	"github.com/MoeForge/moejs"
-	"github.com/yetone/magpie/internal/jsmod"
 	"github.com/yetone/magpie/internal/middleware"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/pluginrt"
@@ -34,10 +31,9 @@ import (
 )
 
 const iosPluginMaxBytes = 1 << 20
-const iosPluginMaxNameBytes = 255
-const iosPluginValidationLimit = 3 * time.Second
+const iosPluginMaxNameBytes = 128
 
-var errIOSPluginUnsupported = errors.New("仅支持 *.middleware.js、*.middleware.mjs、*.gateway.js 或 *.gateway.mjs 本机中间件")
+var errIOSPluginUnsupported = errors.New("本机仅支持独立中间件、Bun 请求钩子和 OpenCode 工具脚本")
 
 type iosPluginImport struct {
 	URL     string `json:"url,omitempty"`
@@ -51,133 +47,20 @@ func iosPluginName(name string) error {
 	if name == "" || len(name) > iosPluginMaxNameBytes || !utf8.ValidString(name) || strings.IndexByte(name, 0) >= 0 || strings.ContainsAny(name, "/\\:") || filepath.Base(name) != name || name == "." || name == ".." {
 		return errIOSPluginUnsupported
 	}
+	if strings.IndexFunc(name, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return errIOSPluginUnsupported
+	}
 	lower := strings.ToLower(name)
+	if plugin.MobileKind(name) != "" {
+		if strings.TrimSpace(name[:len(name)-len(filepath.Ext(name))-len(plugin.MobileKind(name))-1]) != "" { return nil }
+		return errIOSPluginUnsupported
+	}
 	for _, suffix := range []string{".middleware.js", ".middleware.mjs", ".gateway.js", ".gateway.mjs"} {
-		if strings.HasSuffix(lower, suffix) && len(name) > len(suffix) {
+		if strings.HasSuffix(lower, suffix) && strings.TrimSpace(name[:len(name)-len(suffix)]) != "" {
 			return nil
 		}
 	}
 	return errIOSPluginUnsupported
-}
-
-func iosModuleHasHook(mod *moejs.Module, rt *moejs.Runtime, path ...string) bool {
-	for _, prefix := range [][]string{nil, {"default"}} {
-		full := append(append([]string{}, prefix...), path...)
-		hook, err := mod.Hook(full[0], full[1:]...)
-		if err != nil {
-			continue
-		}
-		if ok, _ := rt.Has(hook); ok {
-			return true
-		}
-	}
-	return false
-}
-
-func iosModuleValue(rt *moejs.Runtime, name string) (moejs.Value, bool, error) {
-	value, ok := rt.Export(name)
-	if ok && !value.IsUndefined() {
-		return value, true, nil
-	}
-	root, ok := rt.Export("default")
-	if !ok || !root.IsObject() {
-		return moejs.Value{}, false, nil
-	}
-	value, err := rt.Get(root, name)
-	if err != nil {
-		return moejs.Value{}, false, err
-	}
-	return value, !value.IsUndefined(), nil
-}
-
-func iosPluginStrategyName(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		allowed := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
-		if i > 0 {
-			allowed = allowed || c == '.' || c == '_' || c == '-'
-		}
-		if !allowed {
-			return false
-		}
-	}
-	return true
-}
-
-func iosModuleHasStrategy(mod *moejs.Module, rt *moejs.Runtime) (bool, error) {
-	value, ok, err := iosModuleValue(rt, "strategies")
-	if err != nil || !ok {
-		return false, err
-	}
-	if !value.IsObject() {
-		return false, errors.New("strategies 导出必须是对象")
-	}
-	raw, err := rt.ToGo(value)
-	if err != nil {
-		return false, err
-	}
-	names, ok := raw.(map[string]any)
-	if !ok {
-		return false, errors.New("strategies 导出必须是对象")
-	}
-	if len(names) == 0 {
-		return false, nil
-	}
-	for name := range names {
-		if !iosPluginStrategyName(name) {
-			return false, fmt.Errorf("策略名称 %q 不受本机支持", name)
-		}
-		if !iosModuleHasHook(mod, rt, "strategies", name) && !iosModuleHasHook(mod, rt, "strategies", name, "order") {
-			return false, fmt.Errorf("策略 %q 必须是函数或含 order 函数的对象", name)
-		}
-	}
-	return true, nil
-}
-
-func validateIOSMiddleware(file string) (err error) {
-	deadline := time.Now().Add(iosPluginValidationLimit)
-	mod, err := jsmod.Compile(file, file, "本机中间件")
-	if err != nil {
-		return fmt.Errorf("中间件代码无效或导入不受支持：%w", err)
-	}
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		return errors.New("本机插件验证超时")
-	}
-	rt := moejs.NewRuntime(moejs.Options{MemoryLimit: 16 << 20, MaxDynamicSource: iosPluginMaxBytes, DisableDynamicCode: true})
-	timedOut := make(chan struct{})
-	timer := time.AfterFunc(remaining, func() {
-		rt.Interrupt(errors.New("本机插件验证超时"))
-		close(timedOut)
-	})
-	defer func() {
-		if !timer.Stop() {
-			<-timedOut
-			rt.ClearInterrupt()
-			err = errors.New("本机插件验证超时")
-		}
-	}()
-	if err = rt.Load(mod); err != nil {
-		return fmt.Errorf("中间件初始化失败：%w", err)
-	}
-	supported := false
-	for _, name := range []string{"onRequest", "onAccount", "onProvider", "onEvent", "onResponse", "onUsage"} {
-		if iosModuleHasHook(mod, rt, name) {
-			supported = true
-			break
-		}
-	}
-	strategy, strategyErr := iosModuleHasStrategy(mod, rt)
-	if strategyErr != nil {
-		return fmt.Errorf("无法读取策略导出：%w", strategyErr)
-	}
-	if !supported && !strategy {
-		return errors.New("插件没有导出本机支持的中间件钩子、strategies 或 onUsage")
-	}
-	return nil
 }
 
 func writeIOSPlugin(name, source string) (string, error) {
@@ -205,11 +88,19 @@ func writeIOSPlugin(name, source string) (string, error) {
 	}
 	defer os.RemoveAll(staging)
 	validationFile := filepath.Join(staging, name)
-	if err := os.WriteFile(validationFile, []byte(source), 0600); err != nil {
-		return "", fmt.Errorf("无法准备本机插件验证文件：%w", err)
-	}
-	if err := validateIOSMiddleware(validationFile); err != nil {
-		return "", err
+	if plugin.MobileKind(name) != "" {
+		prepared, prepareErr := plugin.PrepareMobile(name, source)
+		if prepareErr != nil {
+			return "", fmt.Errorf("本机 Bun 兼容检查失败：%w", prepareErr)
+		}
+		source = prepared
+	} else {
+		if err := os.WriteFile(validationFile, []byte(source), 0600); err != nil {
+			return "", fmt.Errorf("无法准备本机插件验证文件：%w", err)
+		}
+		if err := middleware.ValidateMobile(validationFile); err != nil {
+			return "", err
+		}
 	}
 	hash := sha256.Sum256([]byte(source))
 	directory := filepath.Join(pluginRoot, hex.EncodeToString(hash[:]))

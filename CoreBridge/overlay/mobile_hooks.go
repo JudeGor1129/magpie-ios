@@ -1,0 +1,163 @@
+package plugin
+
+import (
+  "bytes"
+  "context"
+  "encoding/json"
+  "reflect"
+  "sync"
+  "time"
+)
+
+type GatewayRun struct {
+  Body json.RawMessage
+  Quiet bool
+  mu sync.Mutex
+  observers []*mobileVM
+}
+
+var mobileStats = struct{
+  sync.Mutex
+  bySpec map[string]GatewayState
+}{bySpec:make(map[string]GatewayState)}
+
+func GatewayStates(ctx context.Context) map[string]GatewayState {
+  list := Load().Plugins
+  mobileStats.Lock()
+  defer mobileStats.Unlock()
+  out := make(map[string]GatewayState)
+  for _, e := range list {
+    if item, ok := mobileStats.bySpec[e.Spec]; ok && !e.Off { out[e.Spec] = item }
+  }
+  return out
+}
+
+func mobileResult(spec string, started time.Time, code string, n uint64) {
+  mobileStats.Lock()
+  defer mobileStats.Unlock()
+  stats := mobileStats.bySpec[spec]
+  stats.Calls++
+  stats.AvgMillis += (float64(time.Since(started))/float64(time.Millisecond)-stats.AvgMillis)/float64(stats.Calls)
+  stats.LastOutcome, stats.LastBytes = code, 0
+  switch code {
+  case "ready": stats.LastBytes = n
+  case "invalid", "unavailable", "unauthorized", "error", "timeout": stats.Failures++
+  }
+  mobileStats.bySpec[spec] = stats
+}
+
+func validMobileRewrite(original, modified []byte) bool {
+  parse := func(b []byte) map[string]any {
+    var obj map[string]any
+    decoder := json.NewDecoder(bytes.NewReader(b))
+    decoder.UseNumber()
+    if decoder.Decode(&obj) != nil { return nil }
+    return obj
+  }
+  a, b := parse(original), parse(modified)
+  if a == nil || b == nil { return false }
+  same := func(a, b map[string]any, keys ...string) bool {
+    for _, key := range keys {
+      v, ok := a[key]
+      w, has := b[key]
+      if ok != has || !reflect.DeepEqual(v, w) { return false }
+    }
+    return true
+  }
+  ac, _ := a["config"].(map[string]any)
+  bc, _ := b["config"].(map[string]any)
+  return same(a,b,"model","stream","tools","tool_choice","functions","function_call","toolConfig") && same(ac,bc,"tools","toolConfig")
+}
+
+func GatewayBegin(ctx context.Context, body []byte, info GatewayContext) *GatewayRun {
+  if ctx.Err() != nil || !HasGateway() || !json.Valid(body) { return nil }
+  ctx, cancel := context.WithTimeout(ctx, gatewayLook().budget)
+  defer cancel()
+  run := &GatewayRun{Body:body, Quiet:true}
+  for _, e := range Load().Plugins {
+    if ctx.Err() != nil { break }
+    if e.Off || !mobileFile(e.Spec) || MobileKind(e.Spec) != "hooks" { continue }
+    run.apply(ctx, e, &info)
+  }
+  return run
+}
+
+func (r *GatewayRun) apply(parent context.Context, e Entry, info *GatewayContext) {
+  ctx, cancel := context.WithTimeout(parent, gatewayTimeout(e.Options))
+  defer cancel()
+  start := time.Now()
+  vm, err := mobileOpen(ctx, e.Spec)
+  var result struct {
+    Body json.RawMessage
+    Skip, Changed, Observe bool
+  }
+  if err == nil {
+    if e.Options == nil { e.Options = map[string]any{} }
+    err = vm.call(ctx, "onRequest", mobilePayload{Options:e.Options, Info:info, Body:r.Body}, &result)
+  }
+  switch {
+  case ctx.Err() != nil:
+    mobileResult(e.Spec, start, "timeout", 0)
+  case err != nil:
+    mobileResult(e.Spec, start, "error", 0)
+  case result.Skip: return
+  case result.Changed && !validMobileRewrite(r.Body, result.Body):
+    mobileResult(e.Spec, start, "invalid", 0)
+  default:
+    if result.Changed {
+      r.Body = result.Body
+      if vm.outcome == "skipped" { vm.outcome = "ready" }
+    }
+    if result.Observe {
+      r.observers = append(r.observers, vm)
+      r.Quiet = false
+    }
+    mobileResult(e.Spec, start, vm.outcome, vm.count)
+  }
+}
+
+func (r *GatewayRun) Finish(ctx context.Context, reply json.RawMessage, success bool, request ...json.RawMessage) {
+  if r == nil { return }
+  r.mu.Lock()
+  list := r.observers
+  r.observers = nil
+  r.mu.Unlock()
+  if len(list) == 0 { return }
+  var sent json.RawMessage
+  if len(request) > 0 && json.Valid(request[0]) { sent = bytes.Clone(request[0]) }
+  if !json.Valid(reply) { reply, success = nil, false }
+  input := map[string]any{"reply":json.RawMessage(bytes.Clone(reply)), "success":success, "request":sent}
+  go func() {
+    total, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+    defer stop()
+    for _, vm := range list {
+      deadline, cancel := context.WithTimeout(total, time.Second)
+      _ = vm.call(deadline, "onResponse", input, nil)
+      cancel()
+    }
+  }()
+}
+
+func (r *GatewayRun) Close() {
+  if r == nil { return }
+  r.mu.Lock()
+  r.observers = nil
+  r.mu.Unlock()
+}
+
+func GatewaySignIn(ctx context.Context, ev SignInEvent) {
+  if !HasGateway() { return }
+  go func() {
+    total, stop := context.WithTimeout(context.WithoutCancel(ctx), gatewayWait())
+    defer stop()
+    for _, e := range Load().Plugins {
+      if e.Off || !mobileFile(e.Spec) || MobileKind(e.Spec) != "hooks" { continue }
+      deadline, cancel := context.WithTimeout(total, gatewayTimeout(e.Options))
+      if vm, err := mobileOpen(deadline, e.Spec); err == nil {
+        if e.Options == nil { e.Options = map[string]any{} }
+        _ = vm.call(deadline, "onSignIn", mobilePayload{Options:e.Options, Event:&ev}, nil)
+      }
+      cancel()
+    }
+  }()
+}

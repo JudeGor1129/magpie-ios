@@ -54,7 +54,7 @@ final class NativeGatewayContinuation: ObservableObject {
       return
     }
     let request: BGContinuedProcessingTaskRequest = BGContinuedProcessingTaskRequest(identifier: name, title: "Magpie 正在处理模型请求", subtitle: "待完成 \(snapshot.total) 个请求")
-    request.strategy = .fail
+    request.strategy = .queue
     do {
       try scheduler.submit(request)
     } catch {
@@ -62,15 +62,12 @@ final class NativeGatewayContinuation: ObservableObject {
       return
     }
     monitor = Task { @MainActor [weak self] in
-      var ticks: Int = 0
       while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
-        guard !Task.isCancelled, let self, self.identifier == name else { return }
-        ticks += 1
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        guard let self, self.identifier == name else { return }
         self.update()
-        if ticks >= 15, self.identifier == name, self.task == nil {
-          self.finish(success: false, message: "系统尚未启动本次任务，请在前台继续。")
-          return
+        if self.identifier == name, self.task == nil {
+          self.status = "已提交，等待 iOS 调度。获准后再锁屏。"
         }
       }
     }

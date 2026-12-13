@@ -1,0 +1,126 @@
+#view-library.ios-library .lib-head {
+  gap: 6px;
+  min-width: 0;
+}
+#view-library.ios-library .lib-tabs {
+  flex: 1 1 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 10px;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 24px;
+}
+#view-library.ios-library .lib-tabs .opt {
+  flex: none;
+  height: auto;
+  min-height: 44px;
+  padding: 0 15px;
+  font-size: 14px;
+  white-space: nowrap;
+  border-radius: 22px;
+}
+#view-library.ios-library .lib-tabs .thumb { border-radius: 22px; }
+#view-library.ios-library .lib-head > .sub-menu {
+  min-height: 44px;
+  max-width: 100%;
+  padding-inline: 14px;
+  border-radius: 22px;
+}
+body.side-nav #view-library.ios-library .lib-head {
+  position: sticky;
+  inset: 0 auto auto;
+  height: auto;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  padding-block: 4px;
+  pointer-events: auto;
+}
+body.side-nav #view-library.ios-library .lib-head::before { display: block; }
+body.side-nav #view-library.ios-library .lib-tabs:not(.sub-as-menu) { display: flex !important; }
+#view-library.ios-library .lib-headacts { flex-wrap: wrap; max-width: 100%; }
+.ios-library :is(.lib-headacts, .lib-acts, .mk-foot),
+.ios-library-dialog .bar {
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.ios-library .lib-headacts:empty { display: none; }
+.ios-library .lib-body { min-width: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.ios-library :is(.lib-headacts, .lib-acts, .mk-foot) button,
+.ios-library-dialog :is(.bar, .ios-library-actions) button,
+.ios-run :is(button, select, summary) {
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+  border-radius: 18px;
+  touch-action: manipulation;
+}
+.ios-library :is(.lib-tabs, .sub-menu, .ios-tool),
+.ios-library-dialog.editor,
+.ios-run {
+  background: color-mix(in srgb, var(--card) 83%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 #ffffff24, 0 4px 16px #0000000a;
+}
+.ios-library-dialog.editor {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 22px;
+}
+.ios-library-dialog.editor > .ebody > :is(.ios-library-actions, .lib-intro, .lib-md, .editor-error) { grid-column: 1 / -1; }
+.ios-library-dialog .ios-library-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ios-library-dialog .ios-library-actions input { flex: 1 1 12em; min-width: 0; }
+.ios-library-dialog .editor-error { color: var(--red); overflow-wrap: anywhere; }
+.ios-library-dialog .editor-error:empty, .ios-run pre:empty { display: none; }
+:is(.ios-library, .ios-library-dialog) .lib-intro { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+:is(.ios-library, .ios-library-dialog) :is(input:not([type=checkbox], [type=radio]), textarea, select),
+.ios-run :is(select, textarea.mono) { max-width: 100%; font-size: 16px; }
+.ios-library .ios-tool,
+.ios-run { padding: 12px; border-radius: 18px; min-width: 0; }
+.ios-library .ios-tool { gap: 10px; }
+.ios-library .ios-tool .lib-text,
+.ios-run :is(pre, textarea, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+  color: inherit;
+  line-height: 1.5;
+}
+.ios-run { margin: 8px 0; white-space: normal; text-align: start; }
+.ios-run summary { align-content: center; color: var(--accent); cursor: pointer; }
+.ios-run[open] > :not(summary) { display: block; margin: 8px 0 0; }
+.ios-run[open] pre:empty { display: none; }
+.ios-run pre, .ios-import-sheet pre {
+  max-height: 34dvh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+@media (max-width: 600px) {
+  .ios-library .lib-detail { padding-inline: 10px; }
+  .ios-library .mk-grid { grid-template-columns: minmax(0, 1fr); }
+  .ios-library-dialog.editor > .ebody > * { min-width: 0; }
+  .modal .ios-library-dialog.editor.framed > .bar { padding: 6px 12px; }
+  .ios-library .lib-find { flex-wrap: wrap; }
+  .ios-library .lib-find input { flex-basis: 9em; min-height: 44px; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .ios-library :is(.lib-tabs, .sub-menu, .ios-tool), .ios-library .lib-head::before, .ios-library-dialog.editor, .ios-run {
+    background: var(--bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

@@ -33,7 +33,14 @@ enum NativeForegroundPageAction: Equatable {
 }
 
 enum NativeLifecyclePolicy {
-  static let maximumBackgroundExecutionDuration: TimeInterval = 25
+  static let fallbackBackgroundExecutionDuration: TimeInterval = 25
+
+  static func graceRemaining(system: TimeInterval, elapsed: TimeInterval) -> TimeInterval {
+    guard system.isFinite, system < TimeInterval.greatestFiniteMagnitude else {
+      return max(0, fallbackBackgroundExecutionDuration - elapsed)
+    }
+    return max(0, system - 1.5)
+  }
 
   static func canBeginBackgroundExecution(
     backgroundGraceEnabled: Bool,

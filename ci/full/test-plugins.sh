@@ -12,7 +12,7 @@ mkdir -p build/full/tests
 ) | tee -a build/full/tests/plugins.jsonl
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^TestIOSWebShareHandler' ./internal/gui
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestIOSWebShareHandler|TestIOSLibrary)' ./internal/gui ./internal/library
 ) | tee -a build/full/tests/plugins.jsonl
 python3 - <<'PY'
 import json
@@ -32,12 +32,22 @@ required: set[str] = {
   'TestIOSWebShareHandlerServesPageAndAPIToSeparateBrowsers',
   'TestIOSGatewayBatchSnapshot',
   'TestIOSGatewayBatchLifecycle',
+  'TestIOSLibraryPackages',
+  'TestIOSLibraryLoopbackOnly',
+  'TestIOSLibraryAttachment',
+  'TestIOSLibrarySkillImport',
+  'TestIOSLibrarySkillInvalidInput',
+  'TestIOSPluginImportRejectsBeforeListMutation',
+  'TestIOSPluginImportRunsAndIsIdempotentAcrossOffOn',
+  'TestIOSPluginImportAcceptsDefaultHooksStrategiesAndUsage',
+  'TestIOSBunHooksTypeScriptExecutes',
+  'TestIOSBunToolsTypeScriptExecutes',
   'TestQuotasOverLAN'
 }
 assert required.issubset(passed), sorted(required.difference(passed))
 assert passed and not failed and not skipped, (passed, failed, skipped)
 assert any(event.get('Action') == 'pass' and not event.get('Test') for event in events), 'Go package did not pass'
-summary: dict[str, Any] = {'runtime': 'macOS Go host using pinned upstream moejs', 'passed': len(passed), 'failed': len(failed), 'skipped': len(skipped), 'tests': passed}
+summary: dict[str, Any] = {'runtime': 'macOS Go host using pinned upstream moejs', 'passed': len(passed), 'failed': len(failed), 'skipped': len(skipped), 'required': sorted(required), 'tests': passed}
 Path('build/full/tests/plugin-summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
 print(summary)
 PY

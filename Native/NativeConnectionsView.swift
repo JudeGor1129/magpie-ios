@@ -48,6 +48,7 @@ struct NativeConnectionsScreen: View {
       }
       .magpiePage()
       .navigationTitle("连接")
+      .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "名称或地址")
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {

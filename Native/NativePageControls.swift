@@ -15,6 +15,37 @@ enum NativePageCommand: String, CaseIterable {
     }
   }
 
+  var title: String {
+    switch self {
+    case .refresh: return "刷新当前页数据"
+    case .search: return "查找设置"
+    case .settings: return "网页设置"
+    case .back: return "返回上一页"
+    case .agents: return "智能体"
+    case .sessions: return "会话"
+    case .library: return "资源库"
+    case .artifacts: return "制品"
+    case .providers: return "供应商"
+    case .routing: return "路由"
+    case .groups: return "路由组"
+    case .gateway: return "网关"
+    case .usage: return "用量"
+    case .masking: return "脱敏"
+    case .plugins: return "插件"
+    }
+  }
+
+  static func pages(isRemote: Bool) -> [Self] {
+    allCases.filter { $0.isPage && (isRemote || $0 != .agents) }
+  }
+
+  static func displayedPage(_ name: String, isRemote: Bool) -> Self? {
+    if name == "settings" { return .settings }
+    guard let command = Self(rawValue: name), command.isPage,
+          isRemote || command != .agents else { return nil }
+    return command
+  }
+
   var selector: String {
     isPage ? "#nav button[data-view=\"\(rawValue)\"]" : "#\(rawValue)"
   }
@@ -23,6 +54,47 @@ enum NativePageCommand: String, CaseIterable {
 @MainActor
 final class NativePageControls: ObservableObject {
   weak var webView: WKWebView?
+  @Published private(set) var current: NativePageCommand?
+  private var instance: UUID?
+
+  func selection(for model: NativeHostModel) -> NativePageCommand? {
+    guard model.pageURL != nil, model.pageDataStoreIdentifier == instance else { return nil }
+    return current
+  }
+
+  func display(_ name: String, in model: NativeHostModel) {
+    let page = NativePageCommand.displayedPage(name, isRemote: model.pageIsRemote)
+    guard current != page || instance != model.pageDataStoreIdentifier else { return }
+    instance = model.pageDataStoreIdentifier
+    current = page
+  }
+
+  static let channel = "magpieDisplayedPage"
+  static let navigationScript: String = """
+  (() => {
+    if (!document.body?.matches('body.web.window')) return
+    const pages = new Set([\(NativePageCommand.pages(isRemote: true).map { "'\($0.rawValue)'" }.joined(separator: ",")), 'settings'])
+    let previous
+    const report = () => {
+      const main = document.querySelector('body > main.view[id^="view-"]:not([hidden])')
+      const key = main?.id.slice(5)
+      const page = key === 'gallery' ? 'groups' : pages.has(key) ? key : 'other'
+      if (page === previous) return
+      previous = page
+      window.webkit.messageHandlers.\(channel).postMessage(page)
+    }
+    const observer = new MutationObserver(report)
+    const watch = () => {
+      for (const main of document.querySelectorAll('body > main.view')) {
+        observer.observe(main, {attributes: true, attributeFilter: ['hidden']})
+      }
+      report()
+    }
+    new MutationObserver(watch).observe(document.body, {childList: true})
+    window.addEventListener('pageshow', () => { previous = undefined; report() })
+    watch()
+  })()
+  """
 
   static let shellScript: String = """
   (() => {
@@ -51,13 +123,20 @@ final class NativePageControls: ObservableObject {
 
   static let clickScript: String = """
   if (!document.body.matches('body.web.window')) return false
-  const button = document.querySelector(selector)
-  if (!(button instanceof HTMLButtonElement) || button.disabled || (selector === '#navBack' && button.hidden)) return false
+  let button = document.querySelector(selector)
+  if (selector === '#navBack') {
+    const back = [...document.querySelectorAll('main.view:not([hidden]) button[data-back]')]
+      .find(node => !node.disabled && node.getClientRects().length)
+    if (back) button = back
+    if (button?.hidden) return false
+  }
+  if (!(button instanceof HTMLButtonElement) || button.disabled) return false
   button.click()
   return true
   """
 
   func perform(_ command: NativePageCommand, model: NativeHostModel) {
+    guard command != .agents || model.pageIsRemote else { return }
     guard let webView, let page = webView.url, let target = model.pageURL,
           !model.pageIsLoading, !webView.isLoading,
           page.scheme == target.scheme, page.host == target.host, page.port == target.port else {

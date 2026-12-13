@@ -98,7 +98,9 @@ final class NativeHostModel: ObservableObject {
     case background
   }
 
-  @Published private(set) var localState: LocalState = .stopped
+  @Published private(set) var localState: LocalState = .stopped {
+    didSet { syncSupport() }
+  }
   @Published private(set) var localURL: URL?
   @Published private(set) var pageURL: URL?
   @Published private(set) var pageTheme: NativePageTheme = .system
@@ -143,6 +145,7 @@ final class NativeHostModel: ObservableObject {
   @Published var backgroundGraceEnabled: Bool {
     didSet {
       UserDefaults.standard.set(backgroundGraceEnabled, forKey: "backgroundGraceEnabled")
+      syncSupport()
       if backgroundGraceEnabled {
         beginBackgroundGraceIfNeeded(for: .localWork)
       } else {
@@ -161,6 +164,12 @@ final class NativeHostModel: ObservableObject {
   private let systemLogin: NativeSystemLogin = NativeSystemLogin()
   let webShare = NativeWebShareModel()
   let gatewayContinuation: NativeGatewayContinuation = NativeGatewayContinuation()
+  let backgroundSupport: NativeBackgroundSupport = NativeBackgroundSupport()
+  private var graceWatch: Task<Void, Never>?
+
+  private func syncSupport() {
+    backgroundSupport.setEnabled(!isUITest && backgroundGraceEnabled && localState == .running)
+  }
   private var keyRequest: Int = 0
   private let credentialVault = NativeCredentialVault()
   private let repository: NativeConnectionRepository
@@ -299,6 +308,7 @@ final class NativeHostModel: ObservableObject {
     case .active:
       sceneIsActive = true
       appActivity = .foreground
+      syncSupport()
       endBackgroundGrace()
       backgroundAttemptedThisActivation = false
       if recoveryRevision == pageReloadRevision { reloadPage() }
@@ -380,9 +390,22 @@ final class NativeHostModel: ObservableObject {
       return
     }
     backgroundTaskIdentifier = identifier
-    DispatchQueue.main.asyncAfter(deadline: .now() + NativeLifecyclePolicy.maximumBackgroundExecutionDuration) { [weak self] in
-      Task { @MainActor [weak self] in
-        self?.expireBackgroundGrace(generation: generation)
+    let began: TimeInterval = ProcessInfo.processInfo.systemUptime
+    graceWatch?.cancel()
+    graceWatch = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        guard let self, self.backgroundExecution.activeGeneration == generation else { return }
+        self.endBackgroundGraceIfLocalWorkIsComplete()
+        guard self.backgroundExecution.activeGeneration == generation else { return }
+        let remaining: TimeInterval = NativeLifecyclePolicy.graceRemaining(
+          system: UIApplication.shared.backgroundTimeRemaining,
+          elapsed: ProcessInfo.processInfo.systemUptime - began
+        )
+        guard remaining > 0 else {
+          self.expireBackgroundGrace(generation: generation)
+          return
+        }
+        do { try await Task.sleep(for: .seconds(min(1, remaining))) } catch { return }
       }
     }
   }
@@ -406,6 +429,8 @@ final class NativeHostModel: ObservableObject {
 
   private func finishBackgroundGrace(generation: Int) -> Bool {
     guard backgroundExecution.finish(generation: generation) else { return false }
+    graceWatch?.cancel()
+    graceWatch = nil
     let identifier = backgroundTaskIdentifier
     backgroundTaskIdentifier = .invalid
     backgroundExecutionPurpose = nil
@@ -802,7 +827,7 @@ final class NativeHostModel: ObservableObject {
 
   func importLocalPlugin(name: String, source: String) {
     guard localState == .running else {
-      notice = "请先启动本机 Magpie 服务，再导入中间件。"
+      notice = "请先启动本机 Magpie 服务，再导入插件。"
       return
     }
     guard !isImportingLocalPlugin else { return }
@@ -823,8 +848,8 @@ final class NativeHostModel: ObservableObject {
         case .success(let outcome):
           self.openLocalView("plugins")
           self.notice = outcome.enabled
-            ? "已导入本机中间件，当前为启用状态：\(outcome.name)"
-            : "本机中间件已导入，保留原有停用状态：\(outcome.name)"
+            ? "已导入本机插件，当前为启用状态：\(outcome.name)"
+            : "本机插件已导入，保留原有停用状态：\(outcome.name)"
         case .failure(let failure):
           self.notice = failure.message
         }
@@ -993,7 +1018,7 @@ final class NativeHostModel: ObservableObject {
     guard var localizedComponents = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
       return .failure(NativeCoreStartFailure(message: "本地核心返回的地址无效。"))
     }
-    localizedComponents.queryItems = (localizedComponents.queryItems ?? []).filter { $0.name != "locale" } + [URLQueryItem(name: "locale", value: "zh")]
+    localizedComponents.queryItems = (localizedComponents.queryItems ?? []).filter { !["locale", "view"].contains($0.name) } + [URLQueryItem(name: "locale", value: "zh"), URLQueryItem(name: "view", value: "providers")]
     guard let localizedURL = localizedComponents.url else {
       return .failure(NativeCoreStartFailure(message: "无法设置 Magpie 简体中文界面。"))
     }

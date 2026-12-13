@@ -8,7 +8,6 @@ struct NativeRootLifecycleModifier: ViewModifier {
     content
       .onAppear {
         model.startLocalIfNeeded()
-        model.openWebView("providers")
       }
       .onOpenURL { url in
         model.handleIncomingURL(url)

@@ -12,6 +12,15 @@ final class NativePluginFilePolicyTests: XCTestCase {
     }
   }
 
+  func testBunHooksAndTools() throws {
+    for kind: String in ["hooks", "tools", "plugin"] {
+      for ext: String in ["js", "mjs", "ts", "mts"] {
+        try NativePluginFilePolicy.validateFilename("demo.\(kind).\(ext)")
+        XCTAssertThrowsError(try NativePluginFilePolicy.validateFilename(".\(kind).\(ext)"))
+      }
+    }
+  }
+
   func testAllowsExactlyOneMiBAndRejectsLargerInput() throws {
     let accepted = Data(repeating: 97, count: NativePluginFilePolicy.maximumByteCount)
     XCTAssertEqual(try NativePluginFilePolicy.decode(fileName: "limit.middleware.js", data: accepted).source.utf8.count, NativePluginFilePolicy.maximumByteCount)

@@ -9,9 +9,23 @@ struct NativeWebScreen: View {
   var onOpenPlugins: (() -> Void)? = nil
 
   @State private var showingBrowser: Bool = false
+  @State private var showingContinuation: Bool = false
   @State private var showingUsage: Bool = false
   @State private var openDetailedUsage: Bool = false
   @StateObject private var pageControls = NativePageControls()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var selection: NativePageCommand? {
+    hasPageFailure ? nil : pageControls.selection(for: model)
+  }
+
+  private var pageTitle: String {
+    selection?.title ?? (requestedView == "plugins" ? "插件" : "Magpie")
+  }
+
+  private var navigationAnimation: Animation? {
+    reduceMotion ? nil : .smooth(duration: 0.24)
+  }
 
   var body: some View {
     NavigationStack {
@@ -51,13 +65,18 @@ struct NativeWebScreen: View {
           .accessibilityIdentifier("magpie.web")
         }
       }
-      .navigationTitle(requestedView == "plugins" ? "插件" : "Magpie")
+      .navigationTitle(pageTitle)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .principal) {
           VStack(spacing: 1) {
-            Text(requestedView == "plugins" ? "插件" : "Magpie")
+            Text(pageTitle)
               .font(.headline)
+              .lineLimit(1)
+              .minimumScaleFactor(0.8)
+              .contentTransition(.opacity)
+              .animation(navigationAnimation, value: pageTitle)
+              .accessibilityIdentifier("magpie.web.pageTitle")
               .accessibilityAddTraits(.isHeader)
             HStack(spacing: 4) {
               Circle()
@@ -107,6 +126,14 @@ struct NativeWebScreen: View {
               }
               .disabled(model.pageURL == nil || model.pageIsLoading || hasPageFailure)
               .accessibilityIdentifier("magpie.web.usageSummary")
+              if #available(iOS 26.0, *), !model.pageIsRemote {
+                Button {
+                  showingContinuation = true
+                } label: {
+                  Label("锁屏处理", systemImage: "lock.iphone")
+                }
+                .accessibilityIdentifier("magpie.web.continuation")
+              }
               Button {
                 pageControls.perform(.refresh, model: model)
               } label: {
@@ -121,11 +148,12 @@ struct NativeWebScreen: View {
               }
               .disabled(model.pageURL == nil || model.pageIsLoading)
               Button {
-                pageControls.perform(.settings, model: model)
+                pageControls.perform(.back, model: model)
               } label: {
-                Label("网页设置", systemImage: "gearshape")
+                Label(NativePageCommand.back.title, systemImage: "chevron.backward")
               }
               .disabled(model.pageURL == nil || model.pageIsLoading)
+              .accessibilityIdentifier("magpie.web.back")
               Button {
                 showingBrowser = true
               } label: {
@@ -133,30 +161,11 @@ struct NativeWebScreen: View {
               }
               .accessibilityIdentifier("magpie.web.browser")
             }
-            Section("页面操作") {
-              Button {
-                pageControls.perform(.back, model: model)
-              } label: {
-                Label("返回上一页", systemImage: "chevron.backward")
+            Section("页面") {
+              ForEach(NativePageCommand.pages(isRemote: model.pageIsRemote), id: \.self) { page in
+                pageButton(page)
               }
-              Button("智能体") { pageControls.perform(.agents, model: model) }
-              Button("会话") { pageControls.perform(.sessions, model: model) }
-              Button("资源库") { pageControls.perform(.library, model: model) }
-              Button("制品") { pageControls.perform(.artifacts, model: model) }
-              Button("供应商") { pageControls.perform(.providers, model: model) }
-              Button("路由") { pageControls.perform(.routing, model: model) }
-              Button("路由组") { pageControls.perform(.groups, model: model) }
-              Button("网关") { pageControls.perform(.gateway, model: model) }
-              Button("用量") { pageControls.perform(.usage, model: model) }
-              Button("脱敏") { pageControls.perform(.masking, model: model) }
-              Button("插件管理与运行") {
-                if let onOpenPlugins {
-                  onOpenPlugins()
-                } else {
-                  model.openWebView("plugins")
-                }
-              }
-              .accessibilityIdentifier("magpie.web.plugins")
+              pageButton(.settings)
             }
           } label: {
             HStack(spacing: 3) {
@@ -197,6 +206,25 @@ struct NativeWebScreen: View {
       }
       .toolbarBackground(NativePalette.background, for: .navigationBar, .tabBar)
       .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+      .sheet(isPresented: $showingContinuation) {
+        NavigationStack {
+          Form {
+            Toggle("后台继续处理", isOn: $model.backgroundGraceEnabled)
+            NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+          }
+          .magpiePage()
+          .navigationTitle("锁屏处理")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("完成") { showingContinuation = false }
+            }
+          }
+        }
+        .magpieSheet()
+        .presentationDragIndicator(.visible)
+        .presentationDetents([.medium, .large])
+      }
       .sheet(isPresented: $showingBrowser) {
         NativeBrowserStartScreen()
           .magpieSheet()
@@ -219,6 +247,27 @@ struct NativeWebScreen: View {
       }
     }
     .accessibilityIdentifier("magpie.web")
+  }
+
+  private func pageButton(_ page: NativePageCommand) -> some View {
+    let selected = selection == page
+    let title = page == .plugins ? "插件管理与运行" : page.title
+    return Button {
+      if page == .plugins, let onOpenPlugins {
+        onOpenPlugins()
+      } else {
+        pageControls.perform(page, model: model)
+      }
+    } label: {
+      if selected {
+        Label(title, systemImage: "checkmark")
+      } else {
+        Text(title)
+      }
+    }
+    .disabled(page != .plugins && (model.pageURL == nil || model.pageIsLoading))
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier("magpie.web.\(page.rawValue)")
   }
 
   private var hasPageFailure: Bool {
@@ -258,7 +307,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
   private static let nativeShellScript = NativePageControls.shellScript
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(model: model)
+    Coordinator(model: model, pageControls: pageControls)
   }
 
   func makeUIView(context: Context) -> WKWebView {
@@ -273,6 +322,8 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     let scripts: WKUserContentController = configuration.userContentController
     scripts.addUserScript(WKUserScript(source: Self.nativeShellScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
     scripts.add(context.coordinator, contentWorld: .defaultClient, name: NativePageTheme.channel)
+    scripts.add(context.coordinator, contentWorld: .defaultClient, name: NativePageControls.channel)
+    scripts.addUserScript(WKUserScript(source: NativePageControls.navigationScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     scripts.addUserScript(WKUserScript(source: NativePageTheme.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     let webView = WKWebView(frame: .zero, configuration: configuration)
     webView.navigationDelegate = context.coordinator
@@ -293,7 +344,9 @@ private struct NativeMagpieWebView: UIViewRepresentable {
   }
 
   static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-    webView.configuration.userContentController.removeScriptMessageHandler(forName: NativePageTheme.channel, contentWorld: .defaultClient)
+    let scripts = webView.configuration.userContentController
+    scripts.removeScriptMessageHandler(forName: NativePageTheme.channel, contentWorld: .defaultClient)
+    scripts.removeScriptMessageHandler(forName: NativePageControls.channel, contentWorld: .defaultClient)
     coordinator.firstFrame.detach()
     webView.navigationDelegate = nil
     webView.uiDelegate = nil
@@ -302,11 +355,16 @@ private struct NativeMagpieWebView: UIViewRepresentable {
   @MainActor
   final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIDocumentPickerDelegate, UINavigationControllerDelegate {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-      guard message.name == NativePageTheme.channel, message.frameInfo.isMainFrame,
-            let view: WKWebView = webView, message.webView === view,
-            let url: URL = message.frameInfo.request.url, isTrustedOrigin(url),
-            let raw: String = message.body as? String, let theme: NativePageTheme = NativePageTheme(rawValue: raw) else { return }
-      model?.applyPageTheme(theme)
+      guard message.frameInfo.isMainFrame, let model, let view = webView,
+            message.webView === view, pageControls?.webView === view,
+            instance == model.pageDataStoreIdentifier,
+            let url = message.frameInfo.request.url, isTrustedOrigin(url),
+            let raw = message.body as? String else { return }
+      if message.name == NativePageControls.channel {
+        pageControls?.display(raw, in: model)
+      } else if message.name == NativePageTheme.channel, let theme = NativePageTheme(rawValue: raw) {
+        model.applyPageTheme(theme)
+      }
     }
 
     let firstFrame: NativeFirstFrame = NativeFirstFrame()
@@ -316,11 +374,17 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     private var progressObservation: NSKeyValueObservation?
     private var lastRequestedURL: URL?
     private var lastReloadRevision = -1
+    private var canRefresh = false
     private var pendingOpenPanel: (([URL]?) -> Void)?
     private var activeDownloadURLs: Set<URL> = []
 
-    init(model: NativeHostModel) {
+    private weak var pageControls: NativePageControls?
+    private let instance: UUID?
+
+    init(model: NativeHostModel, pageControls: NativePageControls) {
       self.model = model
+      self.pageControls = pageControls
+      instance = model.pageDataStoreIdentifier
     }
 
     func attach(_ webView: WKWebView) {
@@ -334,14 +398,15 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     func update(url: URL?, reloadRevision: Int) {
-      guard let webView else { return }
-      guard let url else { return }
-      if lastRequestedURL != url || lastReloadRevision != reloadRevision {
-        lastRequestedURL = url
-        lastReloadRevision = reloadRevision
-        model?.pageDidStart()
-        webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 45))
-      }
+      guard let webView, let url, instance == model?.pageDataStoreIdentifier,
+            lastRequestedURL != url || lastReloadRevision != reloadRevision else { return }
+      let refreshing = lastRequestedURL == url && canRefresh
+      lastRequestedURL = url
+      lastReloadRevision = reloadRevision
+      model?.pageDidStart()
+      if refreshing, let current = webView.url, isTrustedOrigin(current),
+         NativeUsageEndpoint(current) == NativeUsageEndpoint(url), webView.reload() != nil { return }
+      webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 45))
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -356,11 +421,21 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+      guard isActive else { return }
+      canRefresh = false
       firstFrame.beginNavigation()
       model?.pageDidStart()
     }
 
+    private var isActive: Bool {
+      guard let webView, let model else { return false }
+      return pageControls?.webView === webView && instance == model.pageDataStoreIdentifier
+        && lastRequestedURL == model.pageURL && lastReloadRevision == model.pageReloadRevision
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      guard isActive else { return }
+      canRefresh = true
       recoveredTermination = false
       firstFrame.revealWhenPainted()
       model?.pageDidFinish()
