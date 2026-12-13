@@ -2,6 +2,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 mkdir -p build/full/tests
+for script in plugins/library/client.js plugins.js app.js start.js; do
+  node --check --input-type=module < "build/core/source/internal/gui/assets/$script"
+done
+bun_version=1.4.2
+if ! command -v bun >/dev/null 2>&1 || [[ "$(bun --version)" != "$bun_version" ]]; then
+  bun_arch=x64
+  if [[ "$(uname -m)" == arm64 ]]; then bun_arch=aarch64; fi
+  npm install --prefix "$RUNNER_TEMP/magpie-bun" --ignore-scripts --no-fund --no-audit "@oven/bun-darwin-$bun_arch@$bun_version"
+  export PATH="$RUNNER_TEMP/magpie-bun/node_modules/@oven/bun-darwin-$bun_arch/bin:$PATH"
+fi
+[[ "$(bun --version)" == "$bun_version" ]]
 (
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui ./cmd/magpieios
@@ -42,12 +53,19 @@ required: set[str] = {
   'TestIOSPluginImportAcceptsDefaultHooksStrategiesAndUsage',
   'TestIOSBunHooksTypeScriptExecutes',
   'TestIOSBunToolsTypeScriptExecutes',
+  'TestIOSBunHookPreservesProtectedFields',
+  'TestIOSBunHookTimeoutReturnsOriginalRequest',
+  'TestIOSBunToolFactoryUsesIsolatedFileStateDuringValidation',
+  'TestIOSBunToolsOptionalAndDefaultParameters',
+  'TestIOSBunToolsServerExports',
+  'TestIOSBunResponseHookUsesConfiguredTimeout',
+  'TestIOSBunResponseHookTimeoutIsRecorded',
   'TestQuotasOverLAN'
 }
 assert required.issubset(passed), sorted(required.difference(passed))
 assert passed and not failed and not skipped, (passed, failed, skipped)
 assert any(event.get('Action') == 'pass' and not event.get('Test') for event in events), 'Go package did not pass'
-summary: dict[str, Any] = {'runtime': 'macOS Go host using pinned upstream moejs', 'passed': len(passed), 'failed': len(failed), 'skipped': len(skipped), 'required': sorted(required), 'tests': passed}
+summary: dict[str, Any] = {'runtime': 'pinned Bun 1.4.2 reference and iPhone-compatible moejs host', 'bun_version': '1.4.2', 'reference_scope': 'TypeScript module loading and simple output only', 'passed': len(passed), 'failed': len(failed), 'skipped': len(skipped), 'required': sorted(required), 'tests': passed}
 Path('build/full/tests/plugin-summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
 print(summary)
 PY

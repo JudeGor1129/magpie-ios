@@ -13,6 +13,7 @@ import (
   "time"
 
   "github.com/MoeForge/moejs"
+  "github.com/MoeForge/moejs/eventloop"
   "github.com/evanw/esbuild/pkg/api"
   "github.com/google/uuid"
   "github.com/yetone/magpie/internal/settings"
@@ -80,9 +81,12 @@ type mobilePayload struct {
 
 type mobileVM struct {
   rt *moejs.Runtime
+  loop *eventloop.Loop
   entry moejs.Hook
   ctx context.Context
   file string
+  validationOnly bool
+  validationFiles map[string]string
   outcome string
   count uint64
 }
@@ -109,13 +113,6 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
     id, err := uuid.NewV7()
     if err != nil { return moejs.Undefined(), errMobile }
     return moejs.String(id.String()), nil
-  case "sleep":
-    ms, err := realm.ToNumber(moejs.Arg(args, 1))
-    if err != nil || !(ms >= 0 && ms <= 30000) { return moejs.Undefined(), errMobile }
-    select {
-    case <-time.After(time.Duration(ms)*time.Millisecond): return moejs.Undefined(), nil
-    case <-vm.ctx.Done(): return moejs.Undefined(), vm.ctx.Err()
-    }
   case "report":
     switch code := stringAt(1); code {
     case "ready", "empty", "unbound", "unauthorized", "unavailable", "invalid", "skipped":
@@ -126,7 +123,22 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
     return moejs.Undefined(), nil
   case "read", "exists", "write":
     name := strings.TrimPrefix(stringAt(1), "./")
-    if !mobileFile(vm.file) || name == "" || len(name) > 128 || strings.ContainsAny(name, "/\\:\x00") || strings.HasPrefix(name, ".") { return moejs.Undefined(), errMobile }
+    if name == "" || len(name) > 128 || strings.ContainsAny(name, "/\\:\x00") || strings.HasPrefix(name, ".") { return moejs.Undefined(), errMobile }
+    if vm.validationOnly {
+      value, found := vm.validationFiles[name]
+      switch op {
+      case "exists": return moejs.Bool(found), nil
+      case "read":
+        if !found { return moejs.Undefined(), errMobile }
+        return moejs.String(value), nil
+      case "write":
+        data := stringAt(2)
+        if len(data) > mobileLimit || !moejs.Arg(args, 2).IsString() || !found && len(vm.validationFiles) >= 32 { return moejs.Undefined(), errMobile }
+        vm.validationFiles[name] = data
+        return moejs.Int(int64(len(data))), nil
+      }
+    }
+    if !mobileFile(vm.file) { return moejs.Undefined(), errMobile }
     mobileStorage.Lock()
     defer mobileStorage.Unlock()
     dir := filepath.Join(filepath.Dir(vm.file), fmt.Sprintf("data-%x", sha256.Sum256([]byte(filepath.Base(vm.file)))))
@@ -157,18 +169,23 @@ func mobileLoad(ctx context.Context, source, file string) (*mobileVM, error) {
   entry, err := mod.Hook("mobile")
   if err != nil { return nil, errMobile }
   rt := moejs.NewRuntime(moejs.Options{MemoryLimit:32 << 20, DisableDynamicCode:true})
-  vm := &mobileVM{rt:rt, entry:entry, file:file, ctx:ctx, outcome:"skipped"}
+  loop, err := eventloop.New(rt, eventloop.Options{})
+  if err != nil { return nil, errMobile }
+  vm := &mobileVM{rt:rt, loop:loop, entry:entry, file:file, ctx:ctx, validationOnly:file == "", validationFiles:make(map[string]string), outcome:"skipped"}
   if err := rt.SetGlobal("mobileIO", moejs.NativeFunc(vm.io)); err != nil { return nil, errMobile }
   stop := vm.arm(ctx)
   defer stop()
-  if err := rt.Load(mod); err != nil { return nil, errors.New("本机初始化失败，仅支持 bun、node:crypto 和 @opencode-ai/plugin 的部分接口") }
+  if err := loop.Run(func(runtime *moejs.Runtime) error { return runtime.Load(mod) }); err != nil {
+    if ctx.Err() != nil { return nil, ctx.Err() }
+    return nil, errors.New("本机初始化失败，仅支持 bun、node:crypto 和 @opencode-ai/plugin 的部分接口")
+  }
   return vm, ctx.Err()
 }
 
 func (vm *mobileVM) arm(ctx context.Context) func() {
   vm.ctx = ctx
   done := make(chan struct{})
-  stop := context.AfterFunc(ctx, func() { vm.rt.Interrupt(context.Canceled); close(done) })
+  stop := context.AfterFunc(ctx, func() { vm.loop.Interrupt(context.Canceled); close(done) })
   return func() {
     if !stop() { <-done }
     vm.rt.ClearInterrupt()
@@ -183,7 +200,12 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
   if err != nil || len(data) > 8<<20 { return errMobile }
   payload, err := vm.rt.ParseJSON(data)
   if err != nil { return errMobile }
-  value, err := vm.rt.Call(vm.entry, moejs.String(op), payload)
+  var value moejs.Value
+  err = vm.loop.Run(func(runtime *moejs.Runtime) error {
+    var callErr error
+    value, callErr = runtime.Call(vm.entry, moejs.String(op), payload)
+    return callErr
+  })
   if ctx.Err() != nil { return ctx.Err() }
   if err != nil { return errMobile }
   if state, result, ok := moejs.PromiseResult(value); ok {

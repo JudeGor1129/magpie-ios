@@ -51,6 +51,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Validate bundle ID and fetch the locked upstream revision
         run: bash ci/full/prepare.sh source
@@ -61,12 +62,22 @@ jobs:
           check-latest: false
           cache: false
       - name: Build device and simulator core and generate Full project
+        id: core
         run: bash ci/full/prepare.sh build
       - name: Test local plugins, HTTPS web sharing and gateway requests
+        id: plugins
         run: bash ci/full/test-plugins.sh
       - name: Compare original and mobile library algorithms
+        id: benchmark
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: python3 ci/full/bench-mobile.py
+      - name: Report production and whole repository source size
+        id: size
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        run: python3 ci/full/code-size.py
       - name: Simulator unit and UI test gate
+        id: simulator
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: bash ci/test-ios.sh
       - name: Collect simulator screenshots
         if: always() && hashFiles('build/full/tests/Magpie.xcresult/Info.plist') != ''
@@ -83,9 +94,11 @@ jobs:
             build/full/tests/legacy.json
             build/full/tests/bench-mobile.json
             build/full/tests/bench-mobile.log
+            build/full/tests/code-size.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Archive and package unsigned IPA for local signing
+        if: ${{ success() && steps.plugins.outcome == 'success' && steps.benchmark.outcome == 'success' && steps.size.outcome == 'success' && steps.simulator.outcome == 'success' }}
         run: bash ci/full/package.sh unsigned
       - name: Upload only unsigned deliverables
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

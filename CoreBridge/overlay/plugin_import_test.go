@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/middleware"
@@ -28,6 +32,10 @@ func prepareIOSPluginImportTest(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("MAGPIE_BUN", filepath.Join(home, "missing-bun"))
+	t.Cleanup(func() {
+		plugin.Settle()
+		middleware.Reload()
+	})
 	if err := os.MkdirAll(settings.Dir(), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +43,6 @@ func prepareIOSPluginImportTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	middleware.Reload()
-	t.Cleanup(middleware.Reload)
 }
 
 func iosPluginEntries(t *testing.T) []plugin.Entry {
@@ -45,6 +52,19 @@ func iosPluginEntries(t *testing.T) []plugin.Entry {
 		t.Fatal(err)
 	}
 	return list.Plugins
+}
+
+func waitIOSGatewayState(t *testing.T, ctx context.Context, spec string, calls uint64) plugin.GatewayState {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if state, ok := plugin.GatewayStates(ctx)[spec]; ok && state.Calls >= calls {
+			return state
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("gateway state for %q did not reach %d calls", spec, calls)
+	return plugin.GatewayState{}
 }
 
 func iosRequest(t *testing.T, wantRun bool) map[string]any {
@@ -192,35 +212,200 @@ func TestIOSPluginImportAcceptsDefaultHooksStrategiesAndUsage(t *testing.T) {
 	}
 }
 
+func bunReference(t *testing.T, name, source, invoke string) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	packageDir := filepath.Join(dir, "node_modules", "@opencode-ai", "plugin")
+	if err := os.MkdirAll(packageDir, 0700); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(packageDir, "package.json"), []byte(`{"type":"module","exports":"./index.js"}`), 0600); err != nil { t.Fatal(err) }
+	stub := `export const tool = Object.assign(def => def, {schema:{string:()=>({type:"string"})}});`
+	if err := os.WriteFile(filepath.Join(packageDir, "index.js"), []byte(stub), 0600); err != nil { t.Fatal(err) }
+	pluginFile := filepath.Join(dir, name)
+	if err := os.WriteFile(pluginFile, []byte(source), 0600); err != nil { t.Fatal(err) }
+	runner := "const plugin = await import(" + strconv.Quote((&url.URL{Scheme:"file", Path:pluginFile}).String()) + ");\n" + invoke
+	runnerFile := filepath.Join(dir, "reference.mjs")
+	if err := os.WriteFile(runnerFile, []byte(runner), 0600); err != nil { t.Fatal(err) }
+	output, err := exec.Command("bun", runnerFile).CombinedOutput()
+	if err != nil { t.Fatalf("desktop Bun reference failed: %v: %s", err, output) }
+	return output
+}
+
 func TestIOSBunHooksTypeScriptExecutes(t *testing.T) {
 	prepareIOSPluginImportTest(t)
 	source := `export function onRequest(body: Record<string, unknown>) { body.native = "hooks-ts"; return body; }`
-	_, err := importIOSPlugin("native.hooks.ts", source)
+	imported, err := importIOSPlugin("native.hooks.ts", source)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reference := bunReference(t, "native.hooks.ts", source, `console.log(JSON.stringify(await plugin.onRequest({model:"gpt-test"})))`)
+	var expected map[string]any
+	if err := json.Unmarshal(reference, &expected); err != nil { t.Fatalf("desktop Bun output is invalid JSON: %s", reference) }
 	ctx := context.Background()
-	run := plugin.GatewayBegin(ctx, []byte(`{"model":"gpt-test"}`), plugin.GatewayContext{Protocol: "openai", Model: "gpt-test"})
-	if run == nil {
-		t.Fatal("TypeScript request hook was not discovered")
-	}
-	var got map[string]any
-	if err := json.Unmarshal(run.Body, &got); err != nil || got["native"] != "hooks-ts" {
-		t.Fatalf("TypeScript request hook output = %s, error = %v", run.Body, err)
-	}
-	run.Finish(ctx, nil, true)
+	body := []byte(`{"model":"gpt-test"}`)
+	info := plugin.GatewayContext{Protocol: "openai", Model: "gpt-test"}
+	checkMobileSwitch(t, imported, source, func(on bool) {
+		run := plugin.GatewayBegin(ctx, body, info)
+		if !on {
+			if plugin.HasGateway() { t.Fatal("disabled hook remained in the gateway") }
+			if run != nil { run.Close(); t.Fatal("disabled request hook still began") }
+			return
+		}
+		if run == nil { t.Fatal("TypeScript request hook was not discovered") }
+		defer run.Close()
+		var got map[string]any
+		if err := json.Unmarshal(run.Body, &got); err != nil || got["native"] != "hooks-ts" {
+			t.Fatalf("TypeScript request hook output = %s, error = %v", run.Body, err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("desktop Bun and iPhone hook differ: Bun=%v iPhone=%v", expected, got)
+		}
+		run.Finish(ctx, nil, true)
+	})
+}
+
+func TestIOSBunHookPreservesProtectedFields(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `export function onRequest(body) { body.model = "changed"; body.stream = false; body.tools = []; body.config.tools = []; return body; }`
+	imported, err := importIOSPlugin("protected.hooks.js", source)
+	if err != nil { t.Fatal(err) }
+	ctx := context.Background()
+	body := []byte(`{"model":"gpt-test","stream":true,"tools":[{"type":"function"}],"config":{"tools":["native"]}}`)
+	run := plugin.GatewayBegin(ctx, body, plugin.GatewayContext{Protocol:"openai", Model:"gpt-test"})
+	if run == nil { t.Fatal("request hook was not discovered") }
+	defer run.Close()
+	if string(run.Body) != string(body) { t.Fatalf("protected request fields changed: %s", run.Body) }
+	state := waitIOSGatewayState(t, ctx, imported.Spec, 1)
+	if state.Failures != 1 || state.LastOutcome != "invalid" { t.Fatalf("protected rewrite outcome = %+v", state) }
+}
+
+func TestIOSBunHookTimeoutReturnsOriginalRequest(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `export async function onRequest(body) { await Bun.sleep(5000); body.native = "late"; return body; }`
+	imported, err := importIOSPlugin("timeout.hooks.js", source)
+	if err != nil { t.Fatal(err) }
+	if err := plugin.SetOptions(imported.Spec, map[string]any{"gatewayTimeoutMs":100}); err != nil { t.Fatal(err) }
+	ctx := context.Background()
+	body := []byte(`{"model":"gpt-test"}`)
+	start := time.Now()
+	run := plugin.GatewayBegin(ctx, body, plugin.GatewayContext{Protocol:"openai", Model:"gpt-test"})
+	if elapsed := time.Since(start); elapsed > time.Second { t.Fatalf("hook exceeded its deadline: %v", elapsed) }
+	if run == nil || string(run.Body) != string(body) { t.Fatalf("timed out hook changed or lost original request: %v", run) }
 	run.Close()
+	state := plugin.GatewayStates(ctx)[imported.Spec]
+	if state.Calls != 1 || state.Failures != 1 || state.LastOutcome != "timeout" { t.Fatalf("timeout outcome = %+v", state) }
+}
+
+func TestIOSBunToolFactoryUsesIsolatedFileStateDuringValidation(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `import { tool } from "@opencode-ai/plugin"; export default async () => { const exists = await Bun.file("settings.json").exists(); return { tool: { state: tool({ args: {}, async execute() { return String(exists); } }) } }; }`
+	imported, err := importIOSPlugin("file-check.tools.ts", source)
+	if err != nil { t.Fatal(err) }
+	answer, err := plugin.RunTool(context.Background(), imported.Spec, "state", json.RawMessage(`{}`), "native-test")
+	if err != nil || answer.Text != "false" { t.Fatalf("missing isolated file state: answer=%+v error=%v", answer, err) }
+}
+
+func TestIOSBunToolsOptionalAndDefaultParameters(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `import { tool } from "@opencode-ai/plugin"; export default async () => ({ tool: { echo: tool({ args: { optional: tool.schema.string().optional(), mode: tool.schema.string().default("fallback") }, async execute({ optional, mode }) { return JSON.stringify({ optional, mode }); } }) } });`
+	imported, err := importIOSPlugin("optional.tools.ts", source)
+	if err != nil { t.Fatal(err) }
+	ctx := context.Background()
+	answer, err := plugin.RunTool(ctx, imported.Spec, "echo", json.RawMessage(`{}`), "native-test")
+	if err != nil || answer.Text != `{"mode":"fallback"}` { t.Fatalf("omitted optional/default args: answer=%+v error=%v", answer, err) }
+	answer, err = plugin.RunTool(ctx, imported.Spec, "echo", json.RawMessage(`{"optional":"given"}`), "native-test")
+	if err != nil || answer.Text != `{"optional":"given","mode":"fallback"}` { t.Fatalf("provided optional arg: answer=%+v error=%v", answer, err) }
+}
+
+func TestIOSBunToolsServerExports(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	cases := []struct {
+		name string
+		source string
+		tool string
+	}{
+		{"default-server.tools.ts", `import { tool } from "@opencode-ai/plugin"; export default { id: "default-server", async server() { return { tool: { defaultEcho: tool({ args: { value: tool.schema.string() }, async execute({ value }) { return value; } }) } }; } };`, "defaultEcho"},
+		{"named-server.tools.ts", `import { tool } from "@opencode-ai/plugin"; export const named = { async server() { return { tool: { namedEcho: tool({ args: { value: tool.schema.string() }, async execute({ value }) { return value; } }) } }; } };`, "namedEcho"},
+	}
+	ctx := context.Background()
+	for _, test := range cases {
+		imported, err := importIOSPlugin(test.name, test.source)
+		if err != nil { t.Fatalf("valid server export %q rejected: %v", test.name, err) }
+		answer, err := plugin.RunTool(ctx, imported.Spec, test.tool, json.RawMessage(`{"value":"server"}`), "native-test")
+		if err != nil || answer.Text != "server" { t.Fatalf("server export %q: answer=%+v error=%v", test.name, answer, err) }
+	}
+}
+
+func TestIOSBunResponseHookUsesConfiguredTimeout(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `export function onRequest(body) { return body; } export async function onResponse(reply) { await Bun.sleep(1200); }`
+	imported, err := importIOSPlugin("response-budget.hooks.js", source)
+	if err != nil { t.Fatal(err) }
+	if err := plugin.SetOptions(imported.Spec, map[string]any{"gatewayTimeoutMs":1800}); err != nil { t.Fatal(err) }
+	ctx := context.Background()
+	body := []byte(`{"model":"gpt-test"}`)
+	run := plugin.GatewayBegin(ctx, body, plugin.GatewayContext{Protocol:"openai", Model:"gpt-test"})
+	if run == nil { t.Fatal("request hook was not discovered") }
+	run.Finish(ctx, json.RawMessage(`{"ok":true}`), true, body)
+	run.Close()
+	state := waitIOSGatewayState(t, ctx, imported.Spec, 2)
+	if state.Failures != 0 || state.LastOutcome != "ready" { t.Fatalf("configured response budget was not honored: %+v", state) }
+}
+
+func TestIOSBunResponseHookTimeoutIsRecorded(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	source := `export function onRequest(body) { return body; } export async function onResponse(reply) { await Bun.sleep(5000); }`
+	imported, err := importIOSPlugin("response-timeout.hooks.js", source)
+	if err != nil { t.Fatal(err) }
+	if err := plugin.SetOptions(imported.Spec, map[string]any{"gatewayTimeoutMs":100}); err != nil { t.Fatal(err) }
+	ctx := context.Background()
+	body := []byte(`{"model":"gpt-test"}`)
+	run := plugin.GatewayBegin(ctx, body, plugin.GatewayContext{Protocol:"openai", Model:"gpt-test"})
+	if run == nil { t.Fatal("request hook was not discovered") }
+	run.Finish(ctx, json.RawMessage(`{"ok":true}`), true, body)
+	run.Close()
+	state := waitIOSGatewayState(t, ctx, imported.Spec, 2)
+	if state.Failures != 1 || state.LastOutcome != "timeout" { t.Fatalf("response timeout outcome = %+v", state) }
+}
+
+func checkMobileSwitch(t *testing.T, imported iosPluginImport, source string, check func(bool)) {
+	t.Helper()
+	if !imported.Enabled { t.Fatal("fresh plugin disabled") }
+	check(true)
+	if err := plugin.SetOff(imported.Spec, true); err != nil { t.Fatal(err) }
+	check(false)
+	again, err := importIOSPlugin(imported.Name, source)
+	if err != nil || again.Spec != imported.Spec || again.Enabled || len(iosPluginEntries(t)) != 1 {
+		t.Fatalf("disabled reimport = %+v, error = %v", again, err)
+	}
+	check(false)
+	if err := plugin.SetOff(imported.Spec, false); err != nil { t.Fatal(err) }
+	check(true)
 }
 
 func TestIOSBunToolsTypeScriptExecutes(t *testing.T) {
 	prepareIOSPluginImportTest(t)
 	source := `import { tool } from "@opencode-ai/plugin"; export default async () => ({ tool: { echo: tool({ description: "Echo", args: { text: tool.schema.string() }, async execute({ text }) { return text; } }) } });`
+	reference := bunReference(t, "native.tools.ts", source, `const tools = await plugin.default({}, {}); console.log(JSON.stringify({text:await tools.tool.echo.execute({text:"tools-ts"})}))`)
+	var expected map[string]string
+	if err := json.Unmarshal(reference, &expected); err != nil { t.Fatalf("desktop Bun output is invalid JSON: %s", reference) }
 	imported, err := importIOSPlugin("native.tools.ts", source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := plugin.RunTool(context.Background(), imported.Spec, "echo", json.RawMessage(`{"text":"tools-ts"}`), "native-test")
-	if err != nil || answer.Text != "tools-ts" {
-		t.Fatalf("TypeScript tool output = %+v, error = %v", answer, err)
-	}
+	ctx := context.Background()
+	checkMobileSwitch(t, imported, source, func(on bool) {
+		list, err := plugin.Tools(ctx)
+		if err != nil { t.Fatal(err) }
+		if on && (len(list) != 1 || list[0].Spec != imported.Spec || len(list[0].Tools) != 1 || list[0].Tools[0].Name != "echo") {
+			t.Fatalf("unexpected tool list: %+v", list)
+		}
+		answer, err := plugin.RunTool(ctx, imported.Spec, "echo", json.RawMessage(`{"text":"tools-ts"}`), "native-test")
+		if !on {
+			if len(list) != 0 || err == nil || answer.Text != "" { t.Fatal("disabled tool remained available") }
+			return
+		}
+		if err != nil || answer.Text != expected["text"] {
+			t.Fatalf("Bun=%v iPhone=%+v error=%v", expected, answer, err)
+		}
+	})
 }

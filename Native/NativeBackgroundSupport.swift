@@ -16,9 +16,12 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   private var sessionActive: Bool = false
   private var tracking: Bool = false
   private let defaults: UserDefaults
+  private let makeLocationManager: () -> CLLocationManager
+  var hasRunningResources: Bool { player != nil || sessionActive || manager != nil || tracking }
 
-  init(defaults: UserDefaults = .standard) {
+  init(defaults: UserDefaults = .standard, makeLocationManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {
     self.defaults = defaults
+    self.makeLocationManager = makeLocationManager
     super.init()
     audio = defaults.bool(forKey: "magpie.background.audio")
     location = defaults.bool(forKey: "magpie.background.location")
@@ -134,7 +137,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
 
   private func syncLocation(prompt: Bool) {
     guard enabled, location else { stopLocation(); locationStatus = ""; return }
-    let source: CLLocationManager = manager ?? CLLocationManager()
+    let source: CLLocationManager = manager ?? makeLocationManager()
     if manager == nil {
       manager = source
       source.delegate = self

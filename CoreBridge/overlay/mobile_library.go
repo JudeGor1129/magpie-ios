@@ -8,7 +8,7 @@ import (
   "net/http"
   "os"
   "path/filepath"
-  "regexp"
+  "github.com/yetone/magpie/internal/lazyre"
   "slices"
   "sync"
   "unicode/utf8"
@@ -19,8 +19,8 @@ import (
 )
 
 var mobilePackageMu sync.Mutex
-var mobilePackageID = regexp.MustCompile(`^(npm:)?(@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:@[a-zA-Z0-9_.+-]+)?$`)
-var mobileFilename = regexp.MustCompile(`^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,95}\.(md|json|txt)$`)
+var mobilePackageID = lazyre.New(`^(npm:)?(@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:@[a-zA-Z0-9_.+-]+)?$`)
+var mobileFilename = lazyre.New(`^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,95}\.(md|json|txt)$`)
 
 func mobileLibraryLocal(w http.ResponseWriter, r *http.Request) bool {
   w.Header().Set("Cache-Control", "no-store")

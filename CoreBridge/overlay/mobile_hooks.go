@@ -9,11 +9,17 @@ import (
   "time"
 )
 
+type mobileObserver struct {
+  vm *mobileVM
+  timeout time.Duration
+}
+
 type GatewayRun struct {
   Body json.RawMessage
   Quiet bool
   mu sync.Mutex
-  observers []*mobileVM
+  observers []mobileObserver
+  budget time.Duration
 }
 
 var mobileStats = struct{
@@ -71,9 +77,10 @@ func validMobileRewrite(original, modified []byte) bool {
 
 func GatewayBegin(ctx context.Context, body []byte, info GatewayContext) *GatewayRun {
   if ctx.Err() != nil || !HasGateway() || !json.Valid(body) { return nil }
-  ctx, cancel := context.WithTimeout(ctx, gatewayLook().budget)
+  budget := gatewayLook().budget
+  ctx, cancel := context.WithTimeout(ctx, budget)
   defer cancel()
-  run := &GatewayRun{Body:body, Quiet:true}
+  run := &GatewayRun{Body:body, Quiet:true, budget:budget}
   for _, e := range Load().Plugins {
     if ctx.Err() != nil { break }
     if e.Off || !mobileFile(e.Spec) || MobileKind(e.Spec) != "hooks" { continue }
@@ -109,7 +116,7 @@ func (r *GatewayRun) apply(parent context.Context, e Entry, info *GatewayContext
       if vm.outcome == "skipped" { vm.outcome = "ready" }
     }
     if result.Observe {
-      r.observers = append(r.observers, vm)
+      r.observers = append(r.observers, mobileObserver{vm:vm, timeout:gatewayTimeout(e.Options)})
       r.Quiet = false
     }
     mobileResult(e.Spec, start, vm.outcome, vm.count)
@@ -120,6 +127,7 @@ func (r *GatewayRun) Finish(ctx context.Context, reply json.RawMessage, success 
   if r == nil { return }
   r.mu.Lock()
   list := r.observers
+  budget := r.budget
   r.observers = nil
   r.mu.Unlock()
   if len(list) == 0 { return }
@@ -128,12 +136,22 @@ func (r *GatewayRun) Finish(ctx context.Context, reply json.RawMessage, success 
   if !json.Valid(reply) { reply, success = nil, false }
   input := map[string]any{"reply":json.RawMessage(bytes.Clone(reply)), "success":success, "request":sent}
   go func() {
-    total, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+    total, stop := context.WithTimeout(context.WithoutCancel(ctx), budget)
     defer stop()
-    for _, vm := range list {
-      deadline, cancel := context.WithTimeout(total, time.Second)
-      _ = vm.call(deadline, "onResponse", input, nil)
+    for _, observer := range list {
+      if total.Err() != nil { break }
+      deadline, cancel := context.WithTimeout(total, observer.timeout)
+      started := time.Now()
+      err := observer.vm.call(deadline, "onResponse", input, nil)
+      timedOut := deadline.Err() != nil || total.Err() != nil
       cancel()
+      if err != nil {
+        outcome := "error"
+        if timedOut { outcome = "timeout" }
+        mobileResult(observer.vm.file, started, outcome, 0)
+      } else {
+        mobileResult(observer.vm.file, started, "ready", 0)
+      }
     }
   }()
 }

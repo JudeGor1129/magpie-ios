@@ -1,15 +1,26 @@
 const module = { exports: {} }
-const schema = (type, more = {}) => ({type, ...more,
-  describe(description) { return Object.assign(this, {description}) },
-  optional() { return Object.assign(this, {optionalValue: true}) },
-  default(value) { return Object.assign(this, {default: value, optionalValue: true}) }
-})
+const schema = (type, more = {}) => {
+  const value = {type, ...more}
+  Object.defineProperties(value, {
+    describe: {value(description) { value.description = description; return value }},
+    optional: {value() { value.optionalValue = true; return value }},
+    default: {value(defaultValue) { value.defaultValue = defaultValue; value.optionalValue = true; return value }}
+  })
+  return value
+}
 const tool = Object.assign(def => def, {schema: {
   string: () => schema('string'), number: () => schema('number'), boolean: () => schema('boolean'),
   enum: values => schema('string', {enum: values}), array: items => schema('array', {items})
 }})
 const Bun = Object.freeze({
-  sleep: async ms => mobileIO('sleep', Number(ms)),
+  sleep: ms => new Promise((resolve, reject) => {
+    const delay = Number(ms)
+    if (!Number.isFinite(delay) || delay < 0 || delay > 30000) {
+      reject(new Error('sleep duration invalid'))
+      return
+    }
+    setTimeout(resolve, delay)
+  }),
   nanoseconds: () => mobileIO('time'),
   randomUUIDv7: () => mobileIO('uuid7'),
   env: Object.freeze({}),
@@ -44,17 +55,41 @@ const paramSchema = args => {
   const properties = {}, required = []
   for (const [name, spec] of Object.entries(args || {})) {
     if (!spec || typeof spec.type !== 'string') throw new Error('不支持的工具参数')
-    const {optionalValue, ...field} = spec
+    const field = {type:spec.type}
+    for (const key of ['description', 'enum', 'items']) if (Object.prototype.hasOwnProperty.call(spec, key)) field[key] = spec[key]
+    if (Object.prototype.hasOwnProperty.call(spec, 'defaultValue')) field.default = spec.defaultValue
     properties[name] = field
-    if (!optionalValue) required.push(name)
+    if (!spec.optionalValue) required.push(name)
   }
   return {type:'object', properties, required}
 }
 async function tools(options) {
   const tools = []
+  const results = [api]
+  const factories = []
+  const seen = new Set()
+  const seenFactories = new Set()
+  const addFactory = factory => {
+    if (!seenFactories.has(factory)) {
+      seenFactories.add(factory)
+      factories.push(factory)
+    }
+  }
   const input = {magpie: {option: (_, key) => options[key], options: () => options}}
-  for (const part of [api, ...Object.values(api)]) {
-    const result = typeof part === 'function' ? await part(input, options) : part
+  const def = api.default
+  if (def && typeof def === 'object' && ('server' in def || 'id' in def || 'tui' in def)) {
+    if (typeof def.server === 'function') addFactory(def.server)
+  } else {
+    for (const value of Object.values(api)) {
+      if (seen.has(value)) continue
+      seen.add(value)
+      if (typeof value === 'function') addFactory(value)
+      else if (value && typeof value === 'object' && typeof value.server === 'function') addFactory(value.server)
+      else if (value && typeof value === 'object') results.push(value)
+    }
+  }
+  for (const factory of factories) results.push(await factory(input, options))
+  for (const result of results) {
     for (const [name, def] of Object.entries(result?.tool || {})) {
       if (!/^[\w-]{1,64}$/.test(name) || typeof def?.execute !== 'function' || toolTable[name]) continue
       const schema = paramSchema(def.args)
