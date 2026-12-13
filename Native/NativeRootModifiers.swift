@@ -63,6 +63,7 @@ struct NativeRootSheetsModifier: ViewModifier {
       }
       .sheet(item: $shareItem) { item in
         NativeActivitySheet(items: [item.url])
+          .magpieSheet()
           .presentationDetents([.medium, .large])
       }
       .sheet(item: $browserDestination) { item in
@@ -80,6 +81,7 @@ struct NativeRootSheetsModifier: ViewModifier {
         } onCancel: {
           model.cancelImport()
         }
+        .magpieSheet()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
       }
@@ -95,6 +97,7 @@ struct NativeRootSheetsModifier: ViewModifier {
         } onCancel: {
           model.cancelRemoteSignInLink()
         }
+        .magpieSheet()
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
       }

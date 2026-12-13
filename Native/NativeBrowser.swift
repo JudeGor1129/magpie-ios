@@ -125,7 +125,7 @@ struct NativeBrowserStartScreen: View {
               .focused($addressFieldFocused)
               .onSubmit(openInAppBrowser)
               .padding(14)
-              .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+              .background(NativePalette.inset, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
               .overlay {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                   .stroke(Color(uiColor: .separator).opacity(0.4), lineWidth: 0.5)
@@ -139,7 +139,7 @@ struct NativeBrowserStartScreen: View {
             }
           }
           .padding(16)
-          .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+          .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 16))
 
           VStack(alignment: .leading, spacing: 12) {
             Button(action: openInAppBrowser) {
@@ -162,11 +162,11 @@ struct NativeBrowserStartScreen: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(14)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 16))
         }
         .padding(16)
       }
-      .background(Color(uiColor: .systemGroupedBackground))
+      .magpiePage()
       .navigationTitle("浏览网页")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

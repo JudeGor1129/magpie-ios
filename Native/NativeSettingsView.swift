@@ -17,7 +17,8 @@ struct NativeSettingsScreen: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section("本地 Magpie 核心") {
+        Group {
+          Section("本地 Magpie 核心") {
           LabeledContent("状态", value: model.localState.title)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("状态")
@@ -27,8 +28,9 @@ struct NativeSettingsScreen: View {
             .accessibilityIdentifier("magpie.settings.backgroundGrace")
           Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
             .accessibilityIdentifier("magpie.settings.keepAwake")
-          Text("保持亮屏仅在前台生效。切到后台后，进行中的任务最多再申请 25 秒，实际时长由 iOS 决定。")
+          Text("保持亮屏仅在前台生效。离开 App 时，普通后台任务最多延续 25 秒，实际时长由 iOS 决定。")
             .font(.footnote).foregroundStyle(.secondary)
+          NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
         }
         localProxy
         lanProxy
@@ -49,6 +51,7 @@ struct NativeSettingsScreen: View {
             Label("选择文件", systemImage: "doc.badge.plus")
           }
           .disabled(model.isUITest)
+          .listRowBackground(NativePalette.card)
           if let selected = model.selectedDocumentURL {
             HStack {
               Text(selected.lastPathComponent)
@@ -81,7 +84,10 @@ struct NativeSettingsScreen: View {
             Label("当前处于 UI 测试模式，使用独立临时数据目录并关闭远程网络。", systemImage: "checkmark.shield")
           }
         }
+        }
+        .listRowBackground(NativePalette.card)
       }
+      .magpiePage()
       .navigationTitle("设置")
       .toolbar {
         ToolbarItemGroup(placement: .keyboard) {

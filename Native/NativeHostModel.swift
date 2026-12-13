@@ -101,8 +101,27 @@ final class NativeHostModel: ObservableObject {
   @Published private(set) var localState: LocalState = .stopped
   @Published private(set) var localURL: URL?
   @Published private(set) var pageURL: URL?
+  @Published private(set) var pageTheme: NativePageTheme = .system
+
+  func applyPageTheme(_ theme: NativePageTheme) {
+    guard pageTheme != theme else { return }
+    pageTheme = theme
+  }
+
+  var activeConnection: NativeConnection? {
+    guard pageIsRemote, let id: UUID = pageDataStoreIdentifier else { return nil }
+    return remoteConnections.first { $0.id == id }
+  }
+
+  var instanceLabel: String {
+    pageIsRemote ? activeConnection?.name ?? "远程" : "本机"
+  }
   @Published private(set) var pageIsRemote = false
-  @Published private(set) var pageDataStoreIdentifier: UUID?
+  @Published private(set) var pageDataStoreIdentifier: UUID? {
+    didSet {
+      if oldValue != pageDataStoreIdentifier { applyPageTheme(.system) }
+    }
+  }
   @Published private(set) var pageProgress: Double = 0
   @Published private(set) var pageMessage = "正在启动本地 Magpie 服务。"
   @Published private(set) var pageIsLoading = false
@@ -127,6 +146,7 @@ final class NativeHostModel: ObservableObject {
       if backgroundGraceEnabled {
         beginBackgroundGraceIfNeeded(for: .localWork)
       } else {
+        gatewayContinuation.stop()
         endBackgroundGrace()
       }
     }
@@ -140,6 +160,7 @@ final class NativeHostModel: ObservableObject {
 
   private let systemLogin: NativeSystemLogin = NativeSystemLogin()
   let webShare = NativeWebShareModel()
+  let gatewayContinuation: NativeGatewayContinuation = NativeGatewayContinuation()
   private var keyRequest: Int = 0
   private let credentialVault = NativeCredentialVault()
   private let repository: NativeConnectionRepository
@@ -247,6 +268,7 @@ final class NativeHostModel: ObservableObject {
   func stopLocal() {
     guard localState == .running || localState == .starting || isFailure else { return }
     startGeneration += 1
+    gatewayContinuation.stop()
     endBackgroundGrace()
     webShare.reset()
     hideLocalGatewayAPIKey()
@@ -279,6 +301,8 @@ final class NativeHostModel: ObservableObject {
       appActivity = .foreground
       endBackgroundGrace()
       backgroundAttemptedThisActivation = false
+      if recoveryRevision == pageReloadRevision { reloadPage() }
+      recoveryRevision = nil
       webShare.refreshIfEnabled()
       refreshLocalGatewayInfo()
       if case .restoreMissingLocalPage = NativeLifecyclePolicy.foregroundPageAction(
@@ -323,7 +347,8 @@ final class NativeHostModel: ObservableObject {
       pageIsLoading: pageIsLoading,
       configurationWriteActive: isConfiguringLocalGateway || webShare.isConfiguring,
       pluginImportActive: isImportingLocalPlugin,
-      sharedWebRequestActive: MagpieWebShareBusy() != 0
+      sharedWebRequestActive: MagpieWebShareBusy() != 0,
+      gatewayRequestActive: MagpieGatewayPending() > 0 && !gatewayContinuation.accepted
     )
   }
 
@@ -498,8 +523,21 @@ final class NativeHostModel: ObservableObject {
     endBackgroundGraceIfLocalWorkIsComplete()
   }
 
+  private var recoveryRevision: Int?
+
+  func recoverTerminatedPage() {
+    guard pageURL != nil else { return }
+    if sceneIsActive {
+      reloadPage()
+    } else {
+      recoveryRevision = pageReloadRevision
+    }
+  }
+
   func reloadPage() {
     guard pageURL != nil else { return }
+    recoveryRevision = nil
+    pageDidStart()
     pageReloadRevision += 1
   }
 

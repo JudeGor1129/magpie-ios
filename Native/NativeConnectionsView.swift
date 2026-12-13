@@ -5,6 +5,11 @@ struct NativeConnectionsScreen: View {
   var onOpen: (NativeConnection) -> Void
   @State private var showingEditor = false
   @State private var connectionToDelete: NativeConnection?
+  @State private var filter: String = ""
+
+  private var results: [NativeConnection] {
+    NativeConnection.visible(model.remoteConnections, activeID: model.pageDataStoreIdentifier, filter: filter)
+  }
 
   var body: some View {
     NavigationStack {
@@ -12,8 +17,10 @@ struct NativeConnectionsScreen: View {
         Section {
           if model.remoteConnections.isEmpty {
             ContentUnavailableView("没有远程实例", systemImage: "network", description: Text("添加 Magpie Web 管理地址。Web 管理密钥与网关 API 密钥分开保存。"))
+          } else if results.isEmpty {
+            ContentUnavailableView.search(text: filter)
           } else {
-            ForEach(model.remoteConnections) { connection in
+            ForEach(results) { connection in
               connectionRow(connection)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                   Button(role: .destructive) {
@@ -29,7 +36,7 @@ struct NativeConnectionsScreen: View {
         } footer: {
           Text("Web 管理密钥只会以 ?k= 方式发送到已保存的来源。网关 API 密钥单独保存，仅在你主动检查 /v1/models 时使用。远程页面不会获得原生 JavaScript 权限桥接。")
         }
-
+        .listRowBackground(NativePalette.card)
         Section("本地实例") {
           Label(model.localState.title, systemImage: localStatusSymbol)
             .accessibilityIdentifier("magpie.status")
@@ -37,8 +44,11 @@ struct NativeConnectionsScreen: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
+        .listRowBackground(NativePalette.card)
       }
+      .magpiePage()
       .navigationTitle("连接")
+      .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "名称或地址")
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) {
           Button {
@@ -51,6 +61,7 @@ struct NativeConnectionsScreen: View {
       }
       .sheet(isPresented: $showingEditor) {
         NativeConnectionEditor(model: model)
+          .magpieSheet()
           .presentationDetents([.medium, .large])
           .presentationDragIndicator(.visible)
       }
@@ -75,8 +86,15 @@ struct NativeConnectionsScreen: View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 4) {
-          Text(connection.name)
-            .font(.headline)
+          HStack(spacing: 6) {
+            Text(connection.name)
+              .font(.headline)
+            if connection.id == model.pageDataStoreIdentifier {
+              Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.tint)
+                .accessibilityLabel("当前实例")
+            }
+          }
           Text(Self.endpointLabel(connection.endpoint))
             .font(.caption.monospaced())
             .foregroundStyle(.secondary)
@@ -204,6 +222,7 @@ private struct NativeConnectionEditor: View {
             .foregroundStyle(.secondary)
         }
       }
+      .magpiePage()
       .navigationTitle("添加远程实例")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

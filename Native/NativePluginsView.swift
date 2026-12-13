@@ -91,7 +91,7 @@ struct NativePluginsScreen: View {
         remoteMode
       }
     }
-    .background(Color(uiColor: .systemBackground))
+    .magpieSheet()
     .onAppear {
       selectedMode = model.pageIsRemote ? .remote : .local
       if !model.pageIsRemote {
@@ -198,7 +198,7 @@ struct NativePluginsScreen: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(14)
-      .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       .padding(.horizontal)
       .padding(.bottom, 8)
 
@@ -278,6 +278,7 @@ struct NativePluginsScreen: View {
           }
         }
         .listStyle(.insetGrouped)
+        .magpiePage()
       }
     }
   }

@@ -64,7 +64,7 @@ final class NativePageControls: ObservableObject {
       model.setNotice("请等页面加载完成再试。")
       return
     }
-    webView.callAsyncJavaScript(Self.clickScript, arguments: ["selector": command.selector], in: nil, in: .defaultClient) { [weak self, weak model, weak webView] result in
+    webView.magpieScript(Self.clickScript, arguments: ["selector": command.selector]) { [weak self, weak model, weak webView] result in
       guard let model, let webView, self?.webView === webView, model.pageURL == target else { return }
       if case .success(let value) = result, (value as? Bool) == true { return }
       if command.isPage {

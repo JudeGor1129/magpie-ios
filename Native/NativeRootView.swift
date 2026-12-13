@@ -15,11 +15,19 @@ struct NativeRootView: View {
   var body: some View {
     rootTabs
       .tint(.indigo)
+      .background(NativePalette.background.ignoresSafeArea())
+      .toolbarBackground(NativePalette.background, for: .tabBar)
       .toolbarBackground(.visible, for: .tabBar)
       .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
       .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem, browserDestination: $browserDestination))
       .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice, browserDestination: $browserDestination))
+      .preferredColorScheme(testAppearance ?? model.pageTheme.scheme)
+  }
+
+  private var testAppearance: ColorScheme? {
+    guard model.isUITest, let style: String = ProcessInfo.processInfo.environment["MAGPIE_UI_APPEARANCE"] else { return nil }
+    return NativePageTheme(rawValue: style)?.scheme
   }
 
   private var rootTabs: some View {
@@ -94,6 +102,7 @@ struct NativeRemoteSignInConfirmation: View {
             .foregroundStyle(.secondary)
         }
       }
+      .magpiePage()
       .navigationTitle("连接到 Magpie？")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -151,6 +160,7 @@ struct NativeImportConfirmation: View {
           }
         }
       }
+      .magpiePage()
       .navigationTitle("检查导入链接")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

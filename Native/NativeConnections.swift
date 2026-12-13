@@ -6,6 +6,18 @@ struct NativeConnection: Codable, Hashable, Identifiable {
   var name: String
   var endpoint: String
 
+  static func visible(_ connections: [NativeConnection], activeID: UUID?, filter: String) -> [NativeConnection] {
+    let text: String = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+    var rows: [NativeConnection] = connections.filter { connection in
+      text.isEmpty || connection.name.localizedCaseInsensitiveContains(text) || NativeEndpointPolicy.displayEndpointLabel(connection.endpoint).localizedCaseInsensitiveContains(text)
+    }
+    if let index: Int = rows.firstIndex(where: { $0.id == activeID }), index > 0 {
+      let active: NativeConnection = rows.remove(at: index)
+      rows.insert(active, at: 0)
+    }
+    return rows
+  }
+
   init(id: UUID = UUID(), name: String, endpoint: String) {
     self.id = id
     self.name = name

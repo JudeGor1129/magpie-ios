@@ -5,15 +5,48 @@ final class NativeSmokeTests: XCTestCase {
     continueAfterFailure = false
   }
 
+  func testDarkStartAndLocalUsage() {
+    let app: XCUIApplication = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "dark"
+    app.launch()
+    XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 60))
+    let reload: XCUIElement = app.buttons["magpie.web.refresh"].firstMatch
+    XCTAssertTrue(reload.waitForExistence(timeout: 20))
+    XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    XCTAssertTrue(app.descendants(matching: .any)["magpie.web.preparing"].firstMatch.waitForNonExistence(timeout: 10))
+    let home: XCTAttachment = XCTAttachment(screenshot: app.screenshot())
+    home.name = "Magpie-Dark-Home"
+    home.lifetime = .keepAlways
+    add(home)
+    app.buttons["magpie.web.instanceMenu"].firstMatch.tap()
+    let usage: XCUIElement = app.buttons["magpie.web.usageSummary"].firstMatch
+    if usage.waitForExistence(timeout: 3) { usage.tap() } else { app.buttons["用量速览"].firstMatch.tap() }
+    let calls: XCUIElement = app.descendants(matching: .any)["magpie.usage.calls"].firstMatch
+    XCTAssertTrue(calls.waitForExistence(timeout: 35), app.debugDescription)
+    let stats: XCTAttachment = XCTAttachment(screenshot: app.screenshot())
+    stats.name = "Magpie-Dark-Usage"
+    stats.lifetime = .keepAlways
+    add(stats)
+    app.buttons["magpie.usage.dismiss"].firstMatch.tap()
+    XCTAssertTrue(reload.waitForExistence(timeout: 10))
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 30))
+    XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 45))
+  }
+
   func testLocalCoreStartsAndRealWebUIResponds() {
     let app: XCUIApplication = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "light"
     app.launch()
     XCTAssertEqual(app.tabBars.buttons.count, 3)
     XCTAssertFalse(app.tabBars.buttons["插件"].exists)
     let web: XCUIElement = app.webViews.firstMatch
     XCTAssertTrue(web.waitForExistence(timeout: 20))
-    let reload: XCUIElement = app.buttons["刷新"]
+    let reload: XCUIElement = app.buttons["magpie.web.refresh"].firstMatch
     XCTAssertTrue(reload.waitForExistence(timeout: 10))
     let pageReady: XCTNSPredicateExpectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: reload)
     XCTAssertEqual(XCTWaiter.wait(for: [pageReady], timeout: 90), .completed)

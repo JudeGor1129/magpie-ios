@@ -123,6 +123,8 @@ def prepare(source: Path | None) -> None:
 \t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
 ''')
   write("internal/gateway/ios_mobile.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway.go").read_text())
+  write("internal/gateway/ios_gateway_batch.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch.go").read_text())
+  write("internal/gateway/ios_gateway_batch_test.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch_test.go").read_text())
   replace("internal/gateway/lan.go", 'if remote && !remoteKeyed() {', 'if remote && !remoteKeyed() && !iosShared(r) {')
   replace("internal/gateway/lan.go", 'if remote || managedKey(r) {', 'if remote || managedKey(r) || iosKeyRequired(r) {')
   replace("internal/gateway/lan.go", 'if !ok && !local(r) {', 'if !ok && (!local(r) || iosKeyRequired(r)) {')
@@ -161,7 +163,7 @@ def prepare(source: Path | None) -> None:
   bridge: Path = DESTINATION / "cmd" / "magpieios"
   bridge.mkdir(parents=True, exist_ok=True)
   filename: str
-  for filename in ("main.go", "lan.go", "web_share.go", "log.go", "startup.go", "plugins.go", "free.c"):
+  for filename in ("main.go", "gateway_batch.go", "lan.go", "web_share.go", "log.go", "startup.go", "plugins.go", "free.c"):
     shutil.copyfile(REPOSITORY / "CoreBridge" / filename, bridge / filename)
   shutil.copyfile(REPOSITORY / "CoreBridge" / "lan_test.go", bridge / "lan_test.go")
   shutil.copyfile(REPOSITORY / "CoreBridge" / "web_share_test.go", bridge / "web_share_test.go")

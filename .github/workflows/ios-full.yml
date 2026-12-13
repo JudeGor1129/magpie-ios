@@ -62,10 +62,25 @@ jobs:
           cache: false
       - name: Build device and simulator core and generate Full project
         run: bash ci/full/prepare.sh build
-      - name: Exercise local plugin middleware import and activation
+      - name: Test local plugins, HTTPS web sharing and gateway requests
         run: bash ci/full/test-plugins.sh
       - name: Simulator unit and UI test gate
         run: bash ci/test-ios.sh
+      - name: Collect simulator screenshots
+        if: always() && hashFiles('build/full/tests/Magpie.xcresult/Info.plist') != ''
+        run: xcrun xcresulttool export attachments --path build/full/tests/Magpie.xcresult --output-path build/full/screens
+      - name: Save simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: magpie-screens-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/full/screens
+            build/full/tests/summary.json
+            build/full/tests/plugin-summary.json
+            build/full/tests/legacy.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Archive and package unsigned IPA for local signing
         run: bash ci/full/package.sh unsigned
       - name: Upload only unsigned deliverables

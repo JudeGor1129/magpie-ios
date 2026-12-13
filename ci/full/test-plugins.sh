@@ -8,7 +8,7 @@ mkdir -p build/full/tests
 ) | tee build/full/tests/plugins.jsonl
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^TestQuotasOverLAN$' ./internal/gateway
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestQuotasOverLAN|TestIOSGatewayBatchSnapshot|TestIOSGatewayBatchLifecycle)$' ./internal/gateway
 ) | tee -a build/full/tests/plugins.jsonl
 (
   cd build/core/source
@@ -30,6 +30,8 @@ required: set[str] = {
   'TestWebShareConfigPersistsOnlyAddressAndPort',
   'TestIOSWebShareHandlerAllowsAuthenticatedLANPeerWithoutClientCertificate',
   'TestIOSWebShareHandlerServesPageAndAPIToSeparateBrowsers',
+  'TestIOSGatewayBatchSnapshot',
+  'TestIOSGatewayBatchLifecycle',
   'TestQuotasOverLAN'
 }
 assert required.issubset(passed), sorted(required.difference(passed))

@@ -71,12 +71,12 @@ final class NativeWebShareTests: XCTestCase {
     web.loadHTMLString(html, baseURL: nil)
     await fulfillment(of: [ready], timeout: 20)
     withExtendedLifetime(observer) {}
-    let hidden: Any? = try await web.evaluateJavaScript("['header.top', '#side'].every(s => getComputedStyle(document.querySelector(s)).display === 'none') && getComputedStyle(document.querySelector('#content')).display !== 'none'")
+    let hidden: Any? = try await web.magpieScript("return ['header.top', '#side'].every(s => getComputedStyle(document.querySelector(s)).display === 'none') && getComputedStyle(document.querySelector('#content')).display !== 'none'")
     XCTAssertEqual(hidden as? Bool, true)
     for command: NativePageCommand in NativePageCommand.allCases {
-      let clicked: Any? = try await web.callAsyncJavaScript(NativePageControls.clickScript, arguments: ["selector": command.selector], in: nil, contentWorld: .defaultClient)
+      let clicked: Any? = try await web.magpieScript(NativePageControls.clickScript, arguments: ["selector": command.selector])
       XCTAssertEqual(clicked as? Bool, true, command.rawValue)
-      let actual: Any? = try await web.evaluateJavaScript("document.body.dataset.hit")
+      let actual: Any? = try await web.magpieScript("return document.body.dataset.hit")
       XCTAssertEqual(actual as? String, command.rawValue)
     }
   }

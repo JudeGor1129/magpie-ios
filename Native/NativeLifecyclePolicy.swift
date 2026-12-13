@@ -62,10 +62,11 @@ enum NativeLifecyclePolicy {
     pageIsLoading: Bool,
     configurationWriteActive: Bool,
     pluginImportActive: Bool,
-    sharedWebRequestActive: Bool
+    sharedWebRequestActive: Bool,
+    gatewayRequestActive: Bool = false
   ) -> Bool {
     guard localServiceIsRunning else { return false }
-    return configurationWriteActive || pluginImportActive || sharedWebRequestActive || pageIsLocal && pageIsLoading
+    return configurationWriteActive || pluginImportActive || sharedWebRequestActive || gatewayRequestActive || pageIsLocal && pageIsLoading
   }
 
   static func foregroundPageAction(currentPageExists: Bool, localPageCanBeRestored: Bool) -> NativeForegroundPageAction {
