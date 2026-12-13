@@ -35,11 +35,7 @@ final class NativeSmokeTests: XCTestCase {
     app.segmentedControls.buttons["远程实例"].tap()
     XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
     app.segmentedControls.buttons["本机"].tap()
-    let pluginInfo: XCUIElement = app.buttons["插件运行说明"]
-    XCTAssertTrue(pluginInfo.waitForExistence(timeout: 10))
-    pluginInfo.tap()
-    XCTAssertTrue(app.alerts.staticTexts["本机可运行编译内置的 Go 插件与由 moejs 执行、导出受支持钩子或策略的网关中间件。moejs 不提供 Node/Bun API；OpenCode/pi、异步钩子、插件工具和页面服务需由远程实例运行，npm/Git 安装器也需要远程主机上的 Bun。"].waitForExistence(timeout: 10))
-    app.alerts.buttons["知道了"].tap()
+    XCTAssertTrue(localPluginImport.waitForExistence(timeout: 10))
     app.buttons["magpie.plugins.dismiss"].tap()
     app.tabBars.buttons["连接"].tap()
     XCTAssertTrue(app.navigationBars["连接"].waitForExistence(timeout: 10))

@@ -93,16 +93,6 @@ struct NativeWebScreen: View {
           .accessibilityIdentifier("magpie.web.instanceMenu")
         }
         ToolbarItem(placement: .topBarTrailing) {
-          if requestedView == "plugins" && !model.pageIsRemote {
-            Button {
-              model.setNotice("本机可运行编译内置的 Go 插件与由 moejs 执行、导出受支持钩子或策略的网关中间件。moejs 不提供 Node/Bun API；OpenCode/pi、异步钩子、插件工具和页面服务需由远程实例运行，npm/Git 安装器也需要远程主机上的 Bun。")
-            } label: {
-              Image(systemName: "info.circle")
-            }
-            .accessibilityLabel("插件运行说明")
-          }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
           Button {
             model.reloadPage()
           } label: {
