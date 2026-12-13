@@ -122,6 +122,20 @@ def prepare(source: Path | None) -> None:
 \t\t\t}
 \t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
 ''')
+  write("internal/gateway/ios_mobile.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway.go").read_text())
+  replace("internal/gateway/lan.go", 'if remote && !remoteKeyed() {', 'if remote && !remoteKeyed() && !iosShared(r) {')
+  replace("internal/gateway/lan.go", 'if remote || managedKey(r) {', 'if remote || managedKey(r) || iosKeyRequired(r) {')
+  replace("internal/gateway/lan.go", 'if !ok && !local(r) {', 'if !ok && (!local(r) || iosKeyRequired(r)) {')
+  replace("internal/gateway/lan.go", 'func callerGuard(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif access.Caller(r.Context()).KeyID == "" && managedKey(r) && (local(r) || remoteKeyed()) {', 'func callerGuard(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif access.Caller(r.Context()).KeyID == "" && ((managedKey(r) && (local(r) || remoteKeyed())) || iosKeyRequired(r)) {')
+  replace("internal/gui/api.go", 'if err := access.ConfigureLAN(in.On, in.NewKey); err != nil {', '''if os.Getenv("MAGPIE_IOS_GATEWAY") == "1" {
+      fail(rw, errors.New("请在 iOS 底部的设置中管理局域网共享"))
+      return
+    }
+    if err := access.ConfigureLAN(in.On, in.NewKey); err != nil {''')
+  write("internal/provider/ios_mobile_login.go", (REPOSITORY / "CoreBridge" / "overlay" / "mobile_login.go").read_text())
+  replace("internal/provider/signin.go", "type signInFlow struct {", "type signInFlow struct {\n  iosLogin bool")
+  for file, count in [("signin.go", 2), ("chatgpt_api.go", 1)]:
+    replace("internal/provider/" + file, 'signInPage(w, true, ', 'if s.iosReturn(w) { return }\n  signInPage(w, true, ', count)
   path = "internal/gui/assets/i18n.js"
   content = (DESTINATION / path).read_text()
   if content.count('    "Agents": "Agent",\n') != 2 or content.count('    "Artifacts": "Artifacts",\n') != 4:
@@ -143,8 +157,9 @@ def prepare(source: Path | None) -> None:
   bridge: Path = DESTINATION / "cmd" / "magpieios"
   bridge.mkdir(parents=True, exist_ok=True)
   filename: str
-  for filename in ("main.go", "log.go", "startup.go", "plugins.go", "free.c"):
+  for filename in ("main.go", "lan.go", "log.go", "startup.go", "plugins.go", "free.c"):
     shutil.copyfile(REPOSITORY / "CoreBridge" / filename, bridge / filename)
+  shutil.copyfile(REPOSITORY / "CoreBridge" / "lan_test.go", bridge / "lan_test.go")
   shutil.copyfile(REPOSITORY / "CoreBridge" / "overlay" / "plugin_import_test.go", bridge / "plugin_import_test.go")
   include: Path = REPOSITORY / "build" / "core" / "include"
   include.mkdir(parents=True, exist_ok=True)

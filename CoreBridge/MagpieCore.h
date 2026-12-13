@@ -9,6 +9,9 @@ char *MagpieStart(char *rootPath);
 void MagpieStop(void);
 char *MagpieLastError(void);
 char *MagpieImportURL(char *link);
+char *MagpieSetLocalGateway(char *host, char *port, int enabled, int rotate);
+char *MagpieLocalGatewayInfo(int reveal);
+int MagpieSystemLogin(char *address, int enabled);
 char *MagpieImportPlugin(char *name, char *source);
 void MagpieFree(char *value);
 

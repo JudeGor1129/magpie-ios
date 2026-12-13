@@ -1,11 +1,17 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct NativeSettingsScreen: View {
   @ObservedObject var model: NativeHostModel
   var onShareFile: (URL) -> Void
+  @State private var showingStop = false
   @State private var showingFileImporter = false
-  @State private var showingRestartInfo = false
+  @State private var selectedLANHost = ""
+  @State private var localGatewayPort = "3425"
+  @State private var showingGatewayKeyRotation = false
+  @FocusState private var isGatewayPortFocused: Bool
+
 
   var body: some View {
     NavigationStack {
@@ -16,34 +22,22 @@ struct NativeSettingsScreen: View {
             .accessibilityLabel("状态")
             .accessibilityValue(model.localState.title)
             .accessibilityIdentifier("magpie.status")
-          if let notice = model.foregroundNotice {
-            Label(notice, systemImage: "moon.zzz")
-              .font(.footnote)
-              .foregroundStyle(.orange)
-          }
-          if model.localState == .running || model.localState == .starting {
-            Button(role: .destructive) {
-              model.stopLocal()
-            } label: {
-              Label("停止本地服务", systemImage: "stop.fill")
-            }
-          } else if model.localState == .stopped {
-            Button {
-              showingRestartInfo = true
-            } label: {
-              Label("重新启动本地服务", systemImage: "arrow.clockwise")
-            }
-            .disabled(true)
-          } else {
-            Text("服务启动失败或停止后，请退出并重新打开 App 再试。本地 Go 核心每个进程只启动一次。")
-              .font(.footnote)
-              .foregroundStyle(.secondary)
-          }
-          Text("离开 Magpie 后，iOS 可能会暂停本地进程。本 App 不保证网关在后台仍持续可用。")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+          Toggle("后台继续处理", isOn: $model.backgroundGraceEnabled)
+            .accessibilityIdentifier("magpie.settings.backgroundGrace")
+          Text("离开 App 时申请一次额外处理时间。时长由 iOS 决定，锁屏后服务可能暂停。")
+            .font(.footnote).foregroundStyle(.secondary)
         }
-
+        localProxy
+        lanProxy
+        Section("服务管理") {
+          if model.localState == .running || model.localState == .starting {
+            Button("停止本地服务", role: .destructive) { showingStop = true }
+              .disabled(model.isConfiguringLocalGateway)
+          } else {
+            Text("完全退出并重新打开 Magpie，可再次启动本地服务。")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+        }
         Section("文件") {
           Button {
             showingFileImporter = true
@@ -75,7 +69,7 @@ struct NativeSettingsScreen: View {
         Section("隐私与兼容性") {
           Label("远程页面使用 WKWebView 持久 Cookie 存储，不会获得原生 JavaScript 权限桥接。", systemImage: "hand.raised")
           Label("服务地址保存在 App 沙盒中，远程密钥保存在钥匙串。", systemImage: "lock.shield")
-          Label("支持 iOS 17 及以上版本；在 iOS 26 上使用系统原生 Liquid Glass 效果。", systemImage: "sparkles")
+          Label("支持 iOS 17 及以上版本；原生界面使用简洁的系统背景与边框样式。", systemImage: "iphone")
         }
 
         if model.isUITest {
@@ -85,16 +79,162 @@ struct NativeSettingsScreen: View {
         }
       }
       .navigationTitle("设置")
+      .toolbar {
+        ToolbarItemGroup(placement: .keyboard) {
+          Spacer()
+          Button("完成") { isGatewayPortFocused = false }
+        }
+      }
+      .onAppear {
+        selectedLANHost = !info.addresses.contains(info.host)
+          ? model.localGatewayInfo.addresses.first ?? ""
+          : model.localGatewayInfo.host
+        localGatewayPort = String(model.localGatewayInfo.port)
+        model.refreshLocalGatewayInfo()
+      }
+      .onChange(of: model.localGatewayInfo.host) { _, host in
+        if info.addresses.contains(host) { selectedLANHost = host }
+      }
+      .onChange(of: model.localGatewayInfo.port) { _, port in
+        localGatewayPort = String(port)
+      }
+      .onChange(of: model.localGatewayInfo.addresses) { _, addresses in
+        if !addresses.contains(selectedLANHost) {
+          selectedLANHost = addresses.first ?? ""
+        }
+      }
+      .onChange(of: model.appActivity) { _, activity in
+        if activity == .background { model.hideLocalGatewayAPIKey() }
+      }
+      .onDisappear {
+        model.hideLocalGatewayAPIKey()
+      }
       .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
         model.selectDocument(result)
       }
-      .alert("需要重启", isPresented: $showingRestartInfo) {
-        Button("知道了", role: .cancel) { }
+      .confirmationDialog("停止本机服务？", isPresented: $showingStop, titleVisibility: .visible) {
+        Button("停止", role: .destructive) { model.stopLocal() }
+        Button("取消", role: .cancel) { }
       } message: {
-        Text("停止后不会在同一进程内重新启动本地 Go 核心。请退出并重新打开 Magpie。")
+        Text("正在处理的请求可能中断。需要完全退出并重新打开 App 才能恢复。")
+      }
+      .confirmationDialog("生成新的网关 API 密钥？", isPresented: $showingGatewayKeyRotation, titleVisibility: .visible) {
+        Button("重新生成", role: .destructive) {
+          model.configureLocalGateway(host: selectedLANHost, port: String(info.port), enabled: info.enabled, rotateKey: true)
+        }
+        Button("取消", role: .cancel) { }
+      } message: {
+        Text("旧网关 API 密钥会立刻失效；需要更新所有使用它的客户端。")
       }
     }
-    .accessibilityIdentifier("magpie.settings")
+  }
+
+  private var info: NativeLocalGatewayInfo { model.localGatewayInfo }
+  private var busy: Bool { model.localState != .running || model.isConfiguringLocalGateway || model.isUITest }
+
+  private var localProxy: some View {
+    Section {
+      if !info.localURL.isEmpty {
+        addressButton(info.localURL, id: "magpie.settings.localGateway.address")
+      }
+      HStack {
+        Text("监听端口")
+        TextField("3425", text: $localGatewayPort)
+          .multilineTextAlignment(.trailing)
+          .keyboardType(.numberPad)
+          .focused($isGatewayPortFocused)
+          .disabled(busy)
+          .accessibilityIdentifier("magpie.settings.localGateway.port")
+      }
+      if localGatewayPort != String(info.port) || (info.enabled && selectedLANHost != info.host) {
+        Button("应用地址和端口") {
+          isGatewayPortFocused = false
+          model.configureLocalGateway(host: selectedLANHost, port: localGatewayPort, enabled: info.enabled)
+        }
+        .disabled(busy)
+        .accessibilityIdentifier("magpie.settings.localGateway.apply")
+      }
+      if let key = model.revealedLocalGatewayAPIKey {
+        Text(key).font(.footnote.monospaced()).privacySensitive()
+          .accessibilityIdentifier("magpie.settings.localGateway.apiKey")
+        Button("复制 API 密钥") {
+          UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: key]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+          model.hideLocalGatewayAPIKey()
+          model.setNotice("已复制到本机剪贴板，2 分钟后过期。")
+        }
+        Button("隐藏 API 密钥") { model.hideLocalGatewayAPIKey() }
+      } else {
+        Button { model.refreshLocalGatewayInfo(revealAPIKey: true) } label: {
+          Label("显示 API 密钥", systemImage: "key")
+        }
+        .disabled(busy || !info.keyReady)
+        .accessibilityIdentifier("magpie.settings.localGateway.reveal")
+      }
+      Button("重新生成 API 密钥") { showingGatewayKeyRotation = true }
+        .disabled(busy)
+        .accessibilityIdentifier("magpie.settings.localGateway.rotateKey")
+      if model.isConfiguringLocalGateway { ProgressView("正在应用设置") }
+      if !info.error.isEmpty { Text(info.error).font(.footnote).foregroundStyle(.orange) }
+    } header: {
+      Text("本机代理")
+    } footer: {
+      Text("在同一台设备的客户端填写上方地址和 Magpie API 密钥。服务商密钥保留在 Magpie 中。")
+    }
+  }
+
+  private func addressButton(_ address: String, id: String) -> some View {
+    Button {
+      UIPasteboard.general.string = address
+      model.setNotice("已复制网关地址。")
+    } label: {
+      HStack {
+        Text(address).font(.footnote.monospaced()).multilineTextAlignment(.leading)
+        Spacer(minLength: 8)
+        Image(systemName: "doc.on.doc")
+      }
+    }
+    .accessibilityHint("复制地址")
+    .accessibilityIdentifier(id)
+  }
+
+  private var lanProxy: some View {
+    Section {
+      Toggle("允许局域网访问", isOn: Binding(
+        get: { info.enabled },
+        set: { enabled in
+          isGatewayPortFocused = false
+          model.configureLocalGateway(host: selectedLANHost, port: enabled ? localGatewayPort : String(info.port), enabled: enabled)
+        }
+      ))
+      .disabled(busy || (!info.enabled && (!info.keyReady || selectedLANHost.isEmpty)))
+      .accessibilityIdentifier("magpie.settings.localGateway.enabled")
+      if !info.addresses.isEmpty {
+        Picker("共享地址", selection: $selectedLANHost) {
+          ForEach(info.addresses, id: \.self) { address in Text(address).tag(address) }
+        }
+        .disabled(busy)
+        .accessibilityIdentifier("magpie.settings.localGateway.host")
+      } else {
+        Text("请连接 Wi-Fi 后刷新地址。")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+      if info.enabled && !info.lanURL.isEmpty {
+        addressButton(info.lanURL, id: "magpie.settings.localGateway.lanAddress")
+        DisclosureGroup("HTTPS 证书") {
+          Text("请先核对 SHA-256 指纹，并仅在需要的客户端中信任此 CA。")
+            .font(.footnote).foregroundStyle(.secondary)
+          Text(info.caFingerprint).font(.caption.monospaced()).textSelection(.enabled)
+          Button {
+            if let certificate = model.localGatewayCACertificateFile() { onShareFile(certificate) }
+          } label: { Label("导出 CA 证书", systemImage: "square.and.arrow.up") }
+        }
+      }
+      Button("刷新地址") { model.refreshLocalGatewayInfo() }.disabled(busy)
+    } header: {
+      Text("局域网共享")
+    } footer: {
+      Text("通过 HTTPS 在所选地址共享网关。其他设备需使用有效的 Magpie 密钥。每次重新启动 App 后共享自动关闭。")
+    }
   }
 }
 

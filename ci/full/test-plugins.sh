@@ -6,6 +6,10 @@ mkdir -p build/full/tests
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui ./cmd/magpieios
 ) | tee build/full/tests/plugins.jsonl
+(
+  cd build/core/source
+  go test -json -count=1 -timeout 3m -tags nogui -run '^TestQuotasOverLAN$' ./internal/gateway
+) | tee -a build/full/tests/plugins.jsonl
 python3 - <<'PY'
 import json
 from pathlib import Path

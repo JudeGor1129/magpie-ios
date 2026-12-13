@@ -10,6 +10,7 @@ struct NativeRootView: View {
   @State private var showingPlugins = false
   @State private var pluginPageSnapshot: NativePageSnapshot?
   @State private var shareItem: NativeShareItem?
+  @State private var browserDestination: NativeBrowserDestination?
 
   var body: some View {
     rootTabs
@@ -17,8 +18,8 @@ struct NativeRootView: View {
       .toolbarBackground(.visible, for: .tabBar)
       .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
-      .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem))
-      .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice))
+      .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem, browserDestination: $browserDestination))
+      .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice, browserDestination: $browserDestination))
   }
 
   private var rootTabs: some View {
@@ -70,19 +71,6 @@ struct NativeRootView: View {
     .tabItem { Label("设置", systemImage: "gearshape") }
     .tag(2)
     .accessibilityIdentifier("magpie.settings")
-  }
-
-  private var externalTitle: String {
-    guard let host = model.pendingExternalURL?.host, !host.isEmpty else {
-      return "打开外部链接？"
-    }
-    return "打开 \(host)？"
-  }
-
-  private var externalDialogBinding: Binding<Bool> {
-    Binding(get: { model.pendingExternalURL != nil }, set: { isPresented in
-      if !isPresented { model.cancelExternalURL() }
-    })
   }
 }
 

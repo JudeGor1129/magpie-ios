@@ -9,6 +9,47 @@ struct NativeCoreStartFailure: Error {
   var message: String
 }
 
+struct NativeLocalGatewayInfo: Decodable, Equatable {
+  var enabled: Bool = false
+  var host: String = ""
+  var port: Int = 3425
+  var localURL: String = ""
+  var lanURL: String = ""
+  var keyReady: Bool = false
+  var apiKey: String = ""
+  var caFingerprint: String = ""
+  var caCertificate: String = ""
+  var error: String = ""
+  var addresses: [String] = []
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    host = try values.decodeIfPresent(String.self, forKey: .host) ?? ""
+    port = try values.decodeIfPresent(Int.self, forKey: .port) ?? 3425
+    localURL = try values.decodeIfPresent(String.self, forKey: .localURL) ?? ""
+    lanURL = try values.decodeIfPresent(String.self, forKey: .lanURL) ?? ""
+    keyReady = try values.decodeIfPresent(Bool.self, forKey: .keyReady) ?? false
+    apiKey = try values.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+    caFingerprint = try values.decodeIfPresent(String.self, forKey: .caFingerprint) ?? ""
+    caCertificate = try values.decodeIfPresent(String.self, forKey: .caCertificate) ?? ""
+    error = try values.decodeIfPresent(String.self, forKey: .error) ?? ""
+    addresses = try values.decodeIfPresent([String].self, forKey: .addresses) ?? []
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case enabled
+    case host, port, localURL, lanURL, keyReady
+    case apiKey
+    case caFingerprint
+    case caCertificate
+    case error
+    case addresses
+  }
+}
+
 struct NativePluginImportOutcome {
   var name: String
   var spec: String
@@ -77,7 +118,16 @@ final class NativeHostModel: ObservableObject {
   @Published private(set) var notice: String?
   @Published private(set) var isUITest: Bool
   @Published private(set) var isImportingLocalPlugin = false
+  @Published private(set) var localGatewayInfo = NativeLocalGatewayInfo()
+  @Published private(set) var revealedLocalGatewayAPIKey: String?
+  @Published private(set) var isConfiguringLocalGateway = false
+  @Published var backgroundGraceEnabled: Bool {
+    didSet { UserDefaults.standard.set(backgroundGraceEnabled, forKey: "backgroundGraceEnabled") }
+  }
 
+  private let systemLogin: NativeSystemLogin = NativeSystemLogin()
+  private var keyRequest: Int = 0
+  private var backgroundGeneration: Int = 0
   private let credentialVault = NativeCredentialVault()
   private let repository: NativeConnectionRepository
   private let storageRoot: URL
@@ -87,11 +137,13 @@ final class NativeHostModel: ObservableObject {
   private var selectedDocumentHasAccess = false
   private var pendingWebView: String?
   private var localWebSessionReady = false
+  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
   init() {
     let environment: [String: String] = ProcessInfo.processInfo.environment
     let testing: Bool = environment["MAGPIE_UI_TEST"] != nil
     isUITest = testing
+    backgroundGraceEnabled = !testing && (UserDefaults.standard.object(forKey: "backgroundGraceEnabled") as? Bool ?? true)
     let fileManager: FileManager = FileManager.default
     let baseURL: URL
     if testing {
@@ -109,8 +161,10 @@ final class NativeHostModel: ObservableObject {
   }
 
   var foregroundNotice: String? {
-    guard appActivity == .background, localState == .running else { return nil }
-    return "Magpie 切到后台后，iOS 可能暂停本地服务。需要持续可用时请使用远程实例。"
+    guard localState == .running else { return nil }
+    return backgroundGraceEnabled
+      ? "后台仅申请一次有限处理时间；iOS 仍可能暂停本地服务。"
+      : "后台有限处理已关闭；本地服务仅保证前台运行。"
   }
 
   var currentPageStatus: String {
@@ -154,7 +208,11 @@ final class NativeHostModel: ObservableObject {
           self.localURL = url
           self.pageURL = url
           self.localState = .running
+          self.refreshLocalGatewayInfo()
           self.pageMessage = "正在加载本地 Magpie 页面。"
+          if self.appActivity == .background {
+            self.beginBackgroundGraceIfNeeded()
+          }
         case .failure(let failure):
           self.localState = .failed(failure.message)
           self.pageMessage = failure.message
@@ -167,6 +225,10 @@ final class NativeHostModel: ObservableObject {
   func stopLocal() {
     guard localState == .running || localState == .starting || isFailure else { return }
     startGeneration += 1
+    endBackgroundGrace()
+    hideLocalGatewayAPIKey()
+    localGatewayInfo = NativeLocalGatewayInfo()
+    systemLogin.cancel()
     let keepRemotePage = pageIsRemote
     localState = .stopping
     if !keepRemotePage {
@@ -187,10 +249,47 @@ final class NativeHostModel: ObservableObject {
   }
 
   func updateActivity(_ phase: ScenePhase) {
-    appActivity = phase == .active ? .foreground : .background
-    if phase == .active, localState == .running, pageURL == nil, let localURL {
-      pageURL = localURL
+    switch phase {
+    case .active:
+      appActivity = .foreground
+      endBackgroundGrace()
+      refreshLocalGatewayInfo()
+      if localState == .running, pageURL == nil, let localURL {
+        pageURL = localURL
+      }
+    case .background:
+      appActivity = .background
+      hideLocalGatewayAPIKey()
+      beginBackgroundGraceIfNeeded()
+    case .inactive:
+      hideLocalGatewayAPIKey()
+    @unknown default:
+      break
     }
+  }
+
+  private func beginBackgroundGraceIfNeeded() {
+    guard backgroundGraceEnabled, localState == .running, backgroundTask == .invalid else { return }
+    backgroundGeneration += 1
+    let generation: Int = backgroundGeneration
+    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Magpie current gateway work") { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self, generation == self.backgroundGeneration else { return }
+        self.endBackgroundGrace()
+        self.notice = "iOS 已结束本次有限后台运行；本机网关可能暂停，请回到前台或使用远程实例。"
+      }
+    }
+    if backgroundTask == .invalid {
+      notice = "iOS 未授予后台执行时间；本机网关可能暂停。"
+    }
+  }
+
+  private func endBackgroundGrace() {
+    guard backgroundTask != .invalid else { return }
+    let task: UIBackgroundTaskIdentifier = backgroundTask
+    backgroundGeneration += 1
+    backgroundTask = .invalid
+    UIApplication.shared.endBackgroundTask(task)
   }
 
   func openLocalView(_ view: String) {
@@ -410,6 +509,7 @@ final class NativeHostModel: ObservableObject {
   }
 
   func handleIncomingURL(_ url: URL) {
+    if url.scheme == NativeLoginPolicy.callbackScheme { return }
     if url.scheme?.lowercased() == "magpie" {
       pendingImport = Self.makeImportPreview(from: url)
       return
@@ -443,6 +543,109 @@ final class NativeHostModel: ObservableObject {
 
   func cancelRemoteSignInLink() {
     pendingRemoteLink = nil
+  }
+
+  func localGatewayCACertificateFile() -> URL? {
+    guard !localGatewayInfo.caCertificate.isEmpty else { return nil }
+    let fileURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Magpie-LAN-CA-\(UUID().uuidString).crt")
+    do {
+      try Data(localGatewayInfo.caCertificate.utf8).write(to: fileURL, options: .atomic)
+      return fileURL
+    } catch {
+      notice = "无法准备 Magpie TLS CA 证书文件。"
+      return nil
+    }
+  }
+
+  func hideLocalGatewayAPIKey() {
+    keyRequest += 1
+    revealedLocalGatewayAPIKey = nil
+  }
+
+  func refreshLocalGatewayInfo(revealAPIKey: Bool = false) {
+    guard localState == .running, !isConfiguringLocalGateway, !revealAPIKey || !isUITest else { return }
+    hideLocalGatewayAPIKey()
+    let generation: Int = keyRequest
+    worker.async { [weak self] in
+      let result = Self.readLocalGatewayInfo(reveal: revealAPIKey)
+      Task { @MainActor [weak self] in
+        guard let self, self.localState == .running, !self.isConfiguringLocalGateway else { return }
+        switch result {
+        case .success(let info):
+          var safeInfo: NativeLocalGatewayInfo = info
+          let secret: String = safeInfo.apiKey
+          safeInfo.apiKey = ""
+          self.localGatewayInfo = safeInfo
+          if revealAPIKey, self.keyRequest == generation, self.appActivity == .foreground, !secret.isEmpty {
+            self.revealedLocalGatewayAPIKey = secret
+          }
+        case .failure(let failure):
+          self.notice = failure.message
+        }
+      }
+    }
+  }
+
+  func configureLocalGateway(host: String, port: String, enabled: Bool, rotateKey: Bool = false) {
+    guard localState == .running, !isUITest else {
+      notice = "请先启动本机 Magpie 服务。"
+      return
+    }
+    guard !isConfiguringLocalGateway else { return }
+    isConfiguringLocalGateway = true
+    hideLocalGatewayAPIKey()
+    worker.async { [weak self] in
+      let result = Self.setLocalGateway(host: host, port: port, enabled: enabled, rotateKey: rotateKey)
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.isConfiguringLocalGateway = false
+        guard self.localState == .running else { return }
+        switch result {
+        case .success(let info):
+          self.localGatewayInfo = info
+          if info.error.isEmpty && rotateKey {
+            self.notice = "已生成新的网关密钥，请更新使用它的客户端。"
+          }
+        case .failure(let failure):
+          self.notice = failure.message
+        }
+      }
+    }
+  }
+
+  nonisolated private static func readLocalGatewayInfo(reveal: Bool) -> Result<NativeLocalGatewayInfo, NativePluginImportFailure> {
+    guard let response = MagpieLocalGatewayInfo(reveal ? 1 : 0) else {
+      return .failure(NativePluginImportFailure(message: "无法读取本机网关状态。"))
+    }
+    defer { MagpieFree(response) }
+    guard let data = String(cString: response).data(using: .utf8),
+          let info = try? JSONDecoder().decode(NativeLocalGatewayInfo.self, from: data) else {
+      return .failure(NativePluginImportFailure(message: "本机网关返回了无效状态。"))
+    }
+    return .success(info)
+  }
+
+  nonisolated private static func setLocalGateway(host: String, port: String, enabled: Bool, rotateKey: Bool) -> Result<NativeLocalGatewayInfo, NativePluginImportFailure> {
+    let response: UnsafeMutablePointer<CChar>? = host.withCString { hostPointer in
+      port.withCString { portPointer in
+        MagpieSetLocalGateway(
+          UnsafeMutablePointer(mutating: hostPointer),
+          UnsafeMutablePointer(mutating: portPointer),
+          CInt(enabled ? 1 : 0),
+          CInt(rotateKey ? 1 : 0)
+        )
+      }
+    }
+    guard let response else {
+      return .failure(NativePluginImportFailure(message: "本机网关配置没有返回结果。"))
+    }
+    defer { MagpieFree(response) }
+    guard let data = String(cString: response).data(using: .utf8),
+          let info = try? JSONDecoder().decode(NativeLocalGatewayInfo.self, from: data) else {
+      return .failure(NativePluginImportFailure(message: "本机网关配置返回了无效结果。"))
+    }
+    return .success(info)
   }
 
   func importLocalPlugin(name: String, source: String) {
@@ -519,10 +722,23 @@ final class NativeHostModel: ObservableObject {
     pendingExternalURL = url
   }
 
+  var canUseSystemLogin: Bool {
+    guard !pageIsRemote, localState == .running, let url = pendingExternalURL else { return false }
+    return NativeLoginPolicy.accepts(url)
+  }
+
+  func beginSystemLogin() {
+    guard canUseSystemLogin, let url = pendingExternalURL else { return }
+    pendingExternalURL = nil
+    systemLogin.open(url) { [weak self] message in self?.notice = message }
+  }
+
   func confirmExternalURL() {
     guard let url = pendingExternalURL else { return }
     pendingExternalURL = nil
-    UIApplication.shared.open(url, options: [:])
+    UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+      if !opened { self?.notice = "系统无法打开该链接。" }
+    }
   }
 
   func cancelExternalURL() {

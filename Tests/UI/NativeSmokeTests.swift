@@ -24,6 +24,16 @@ final class NativeSmokeTests: XCTestCase {
     screenshot.lifetime = .keepAlways
     add(screenshot)
     app.buttons["magpie.web.instanceMenu"].tap()
+    let browser: XCUIElement = app.buttons["magpie.web.browser"].firstMatch
+    if browser.waitForExistence(timeout: 2) { browser.tap() } else { app.buttons["内置浏览器"].tap() }
+    let address: XCUIElement = app.textFields["magpie.browser.address"]
+    XCTAssertTrue(address.waitForExistence(timeout: 12))
+    XCTAssertTrue(app.buttons["magpie.browser.openInSystem"].exists)
+    app.buttons["magpie.browser.openInApp"].tap()
+    XCTAssertTrue(app.staticTexts["magpie.browser.validation"].waitForExistence(timeout: 5))
+    app.navigationBars["浏览网页"].buttons["完成"].tap()
+    XCTAssertTrue(app.buttons["magpie.web.instanceMenu"].waitForExistence(timeout: 10))
+    app.buttons["magpie.web.instanceMenu"].tap()
     app.buttons["插件管理与运行"].tap()
     let pluginMode: XCUIElement = app.segmentedControls["magpie.plugins.mode"]
     XCTAssertTrue(pluginMode.waitForExistence(timeout: 10), app.debugDescription)
@@ -44,5 +54,21 @@ final class NativeSmokeTests: XCTestCase {
     let status: XCUIElement = app.descendants(matching: .any)["magpie.status"]
     XCTAssertTrue(status.waitForExistence(timeout: 10))
     XCTAssertEqual(status.value as? String, "本地服务运行中")
+    let backgroundGrace: XCUIElement = app.switches["magpie.settings.backgroundGrace"]
+    XCTAssertTrue(backgroundGrace.waitForExistence(timeout: 10))
+    let localAddress: XCUIElement = app.buttons["magpie.settings.localGateway.address"]
+    XCTAssertTrue(localAddress.waitForExistence(timeout: 10))
+    XCTAssertTrue(localAddress.label.hasPrefix("http://127.0.0.1:"))
+    XCTAssertTrue(localAddress.label.hasSuffix("/v1"))
+    XCTAssertFalse(app.staticTexts["magpie.settings.localGateway.apiKey"].exists)
+    let lanToggle: XCUIElement = app.switches["magpie.settings.localGateway.enabled"].firstMatch
+    if !lanToggle.exists { app.swipeUp() }
+    XCTAssertTrue(lanToggle.waitForExistence(timeout: 5))
+    XCTAssertFalse(lanToggle.isEnabled)
+    XCTAssertTrue(app.buttons["magpie.settings.localGateway.rotateKey"].exists)
+    let settingsScreenshot: XCTAttachment = XCTAttachment(screenshot: app.screenshot())
+    settingsScreenshot.name = "Magpie 手机版后台与局域网设置"
+    settingsScreenshot.lifetime = .keepAlways
+    add(settingsScreenshot)
   }
 }

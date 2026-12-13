@@ -237,6 +237,15 @@ enum NativeEndpointPolicy {
     return true
   }
 
+  static func displayEndpointLabel(_ rawValue: String) -> String {
+    guard var components = URLComponents(string: rawValue), components.host != nil else { return "地址无效" }
+    components.user = nil
+    components.password = nil
+    components.query = nil
+    components.fragment = nil
+    return components.string ?? "地址无效"
+  }
+
   static func isAllowedImportEndpoint(_ rawValue: String) -> Bool {
     guard let components = URLComponents(string: rawValue),
           let scheme = components.scheme?.lowercased(),

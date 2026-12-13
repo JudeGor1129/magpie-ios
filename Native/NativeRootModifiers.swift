@@ -51,6 +51,7 @@ struct NativeRootSheetsModifier: ViewModifier {
   @Binding var showingImport: Bool
   @Binding var showingRemoteLink: Bool
   @Binding var shareItem: NativeShareItem?
+  @Binding var browserDestination: NativeBrowserDestination?
 
   func body(content: Content) -> some View {
     content
@@ -63,6 +64,10 @@ struct NativeRootSheetsModifier: ViewModifier {
       .sheet(item: $shareItem) { item in
         NativeActivitySheet(items: [item.url])
           .presentationDetents([.medium, .large])
+      }
+      .sheet(item: $browserDestination) { item in
+        NativeBrowserScreen(url: item.url)
+          .ignoresSafeArea()
       }
   }
 
@@ -100,18 +105,41 @@ struct NativeRootSheetsModifier: ViewModifier {
 struct NativeRootAlertsModifier: ViewModifier {
   @ObservedObject var model: NativeHostModel
   @Binding var showingNotice: Bool
+  @Binding var browserDestination: NativeBrowserDestination?
 
   func body(content: Content) -> some View {
     content
       .confirmationDialog(externalTitle, isPresented: externalDialogBinding, titleVisibility: .visible) {
-        Button("在其他 App 中打开") {
-          model.confirmExternalURL()
+        if let pendingURL = model.pendingExternalURL,
+           let destination = NativeBrowserURLPolicy.externalDestination(from: pendingURL) {
+          if NativeBrowserURLPolicy.webURL(from: destination) != nil {
+            Button("在 Magpie 内置浏览器打开") {
+              openInAppBrowser()
+            }
+            Button("用系统默认浏览器打开") {
+              openInSystemBrowser()
+            }
+            if model.canUseSystemLogin {
+              Button("沿用 Safari 登录") {
+                model.beginSystemLogin()
+              }
+            }
+          } else {
+            Button("在其他 App 中打开") {
+              openInSystemBrowser()
+            }
+          }
         }
         Button("取消", role: .cancel) {
           model.cancelExternalURL()
         }
       } message: {
-        Text("此链接会离开 Magpie。请确认你信任该目标位置；链接中的查询参数不会显示在此处。")
+        if let pendingURL = model.pendingExternalURL,
+           NativeBrowserURLPolicy.externalDestination(from: pendingURL) == nil {
+          Text("链接地址无效或包含不支持的格式，因此不会打开。")
+        } else {
+          Text("可在 Magpie 内置浏览器或系统默认浏览器打开。链接中的查询参数不会显示在此处。")
+        }
       }
       .alert("Magpie", isPresented: $showingNotice) {
         Button("知道了") { model.clearNotice() }
@@ -120,8 +148,30 @@ struct NativeRootAlertsModifier: ViewModifier {
       }
   }
 
+  private func openInAppBrowser() {
+    guard let pendingURL = model.pendingExternalURL,
+          let destination = NativeBrowserURLPolicy.externalDestination(from: pendingURL),
+          let webURL = NativeBrowserURLPolicy.webURL(from: destination) else {
+      model.cancelExternalURL()
+      model.setNotice("此链接不能在内置浏览器中打开。")
+      return
+    }
+    model.cancelExternalURL()
+    browserDestination = NativeBrowserDestination(url: webURL)
+  }
+
+  private func openInSystemBrowser() {
+    guard let pendingURL = model.pendingExternalURL,
+          let destination = NativeBrowserURLPolicy.externalDestination(from: pendingURL) else {
+      model.cancelExternalURL()
+      model.setNotice("此链接无效或不受支持。")
+      return
+    }
+    model.confirmExternalURL()
+  }
+
   private var externalTitle: String {
-    guard let host = model.pendingExternalURL?.host, !host.isEmpty else {
+    guard let host = NativeBrowserURLPolicy.safeHostLabel(for: model.pendingExternalURL) else {
       return "打开外部链接？"
     }
     return "打开 \(host)？"

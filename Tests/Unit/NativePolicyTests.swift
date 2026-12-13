@@ -42,6 +42,59 @@ final class NativePolicyTests: XCTestCase {
     XCTAssertTrue(NativeEndpointPolicy.isValidWebKey("fixture-key-12345678"))
   }
 
+  func testConnectionAddressDisplayPreservesPortAndStripsSecrets() {
+    XCTAssertEqual(
+      NativeEndpointPolicy.displayEndpointLabel("https://user:pass@example.com:8787/magpie?k=secret#fragment"),
+      "https://example.com:8787/magpie"
+    )
+  }
+
+  func testLocalGatewayInfoDecodesOptionalFields() throws {
+    let info: NativeLocalGatewayInfo = try JSONDecoder().decode(
+      NativeLocalGatewayInfo.self,
+      from: Data(#"{"enabled":false,"requested":false,"addresses":["192.168.1.4"]}"#.utf8)
+    )
+    XCTAssertFalse(info.enabled)
+    XCTAssertEqual(info.addresses, ["192.168.1.4"])
+    XCTAssertEqual(info.port, 3425)
+    XCTAssertTrue(info.apiKey.isEmpty)
+  }
+
+  func testLocalGatewayInfoKeepsGatewayKeyOnlyInResponseValue() throws {
+    let info: NativeLocalGatewayInfo = try JSONDecoder().decode(
+      NativeLocalGatewayInfo.self,
+      from: Data(#"{"enabled":true,"host":"192.168.1.4","port":3425,"localURL":"http://127.0.0.1:3425/v1","lanURL":"https://192.168.1.4:3425/v1","apiKey":"magpie-owned-fixture-key","addresses":["192.168.1.4"]}"#.utf8)
+    )
+    XCTAssertEqual(info.apiKey, "magpie-owned-fixture-key")
+    XCTAssertEqual(info.localURL, "http://127.0.0.1:3425/v1")
+    XCTAssertEqual(info.lanURL, "https://192.168.1.4:3425/v1")
+  }
+
+  func testSystemLoginUsesSupportedProviderAndLocalCallback() throws {
+    let url: String = "https://auth.openai.com/oauth/authorize?response_type=code&state=fixture&code_challenge=fixture&code_challenge_method=S256&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"
+    XCTAssertTrue(NativeLoginPolicy.accepts(try XCTUnwrap(URL(string: url))))
+    for other in [url + "&state=second", url.replacingOccurrences(of: "localhost", with: "example.org"), url.replacingOccurrences(of: "auth.openai.com", with: "example.org")] {
+      XCTAssertFalse(NativeLoginPolicy.accepts(try XCTUnwrap(URL(string: other))))
+    }
+    XCTAssertTrue(NativeLoginPolicy.returned(URL(string: "magpie-ios-login://complete")))
+    XCTAssertFalse(NativeLoginPolicy.returned(URL(string: "magpie-ios-login://complete?code=sample")))
+    XCTAssertFalse(NativeLoginPolicy.returned(URL(string: "magpie://complete")))
+  }
+
+  func testBrowserAcceptsWebAddressesAndShowsOnlyTheHost() throws {
+    let url: URL = try XCTUnwrap(NativeBrowserURLPolicy.webURL(from: " example.com:8443/path?q=fixture "))
+    XCTAssertEqual(url.absoluteString, "https://example.com:8443/path?q=fixture")
+    XCTAssertEqual(NativeBrowserURLPolicy.safeHostLabel(for: url), "example.com")
+    XCTAssertNotNil(NativeBrowserURLPolicy.webURL(from: "http://127.0.0.1:8080/"))
+  }
+
+  func testBrowserRejectsUnsafeAndMalformedAddresses() throws {
+    for input: String in ["", "file:///tmp/web.html", "javascript:alert(1)", "https://user:pass@example.org", "https://example.org:65536", "https://example.org/has space", "https://example.org/\npath"] {
+      XCTAssertNil(NativeBrowserURLPolicy.webURL(from: input))
+    }
+    XCTAssertNil(NativeBrowserURLPolicy.externalDestination(from: try XCTUnwrap(URL(string: "magpie-ios-login://complete"))))
+  }
+
   func testRepositoryRoundTripWithoutCredentials() throws {
     let root: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let repository: NativeConnectionRepository = NativeConnectionRepository(rootURL: root)

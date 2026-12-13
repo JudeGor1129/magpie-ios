@@ -147,9 +147,7 @@ struct NativeConnectionsScreen: View {
   }
 
   private static func endpointLabel(_ rawValue: String) -> String {
-    guard let url = URL(string: rawValue), let host = url.host else { return "地址无效" }
-    let path = url.path.isEmpty ? "" : url.path
-    return "\(url.scheme ?? "https")://\(host)\(path)"
+    NativeEndpointPolicy.displayEndpointLabel(rawValue)
   }
 }
 
