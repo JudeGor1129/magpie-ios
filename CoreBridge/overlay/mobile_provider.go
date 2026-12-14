@@ -1143,7 +1143,7 @@ func mobileProviderFetchRequest(ctx context.Context, target string, request mobi
 		return map[string]any{"error": err.Error()}, nil
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, mobileProviderPackageLimit+1))
+	body, err = io.ReadAll(io.LimitReader(response.Body, mobileProviderPackageLimit+1))
 	if err != nil {
 		return map[string]any{"error": err.Error()}, nil
 	}

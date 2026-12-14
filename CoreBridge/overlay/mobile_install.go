@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -651,18 +652,7 @@ type iosNPMResolveState struct {
 }
 
 func (s *iosNPMResolveState) clone() *iosNPMResolveState {
-	copyMap := func(source map[string]string) map[string]string {
-		copy := make(map[string]string, len(source))
-		for key, value := range source {
-			copy[key] = value
-		}
-		return copy
-	}
-	files := make(map[string][]byte, len(s.files))
-	for key, value := range s.files {
-		files[key] = value
-	}
-	return &iosNPMResolveState{files: files, installed: copyMap(s.installed), locations: copyMap(s.locations), chain: copyMap(s.chain), bytes: s.bytes, count: s.count}
+	return &iosNPMResolveState{files: maps.Clone(s.files), installed: maps.Clone(s.installed), locations: maps.Clone(s.locations), chain: maps.Clone(s.chain), bytes: s.bytes, count: s.count}
 }
 
 func (s *iosNPMResolveState) restore(snapshot *iosNPMResolveState) {
