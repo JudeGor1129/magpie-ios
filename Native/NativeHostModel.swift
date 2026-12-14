@@ -204,6 +204,7 @@ final class NativeHostModel: ObservableObject {
   private var selectedDocumentHasAccess = false
   @Published private(set) var pendingIncomingPlugin: NativeIncomingPlugin?
   @Published var pluginScreenIsVisible = false
+  var pluginFilePickerIsVisible = false
   private var incomingURLs: [URL] = []
   private var incomingItem: NativeIncomingItem?
   private var shareInboxInFlight = false
@@ -728,7 +729,7 @@ final class NativeHostModel: ObservableObject {
   }
 
   func advanceIncomingItems() {
-    guard sceneIsActive, appActivity == .foreground, !shareInboxInFlight, !isImportingLocalPlugin,
+    guard sceneIsActive, appActivity == .foreground, !shareInboxInFlight, !isImportingLocalPlugin, !pluginFilePickerIsVisible,
           !incomingSheetActive, pendingIncomingPlugin == nil, pendingImport == nil,
           pendingRemoteLink == nil, pendingExternalURL == nil, notice == nil else { return }
     guard localState == .running else {
@@ -866,6 +867,10 @@ final class NativeHostModel: ObservableObject {
       } catch {
         notice = "登录链接无效或包含不支持的查询参数。"
       }
+      return
+    }
+    if inboxFile != nil, NativeBrowserURLPolicy.externalDestination(from: url) == nil {
+      notice = "分享链接格式无效，原文件已保留在分享收件箱。"
       return
     }
     requestExternalURL(url)

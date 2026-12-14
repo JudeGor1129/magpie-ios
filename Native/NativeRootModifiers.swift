@@ -58,7 +58,7 @@ struct NativeIncomingPluginModifier: ViewModifier {
   let inPluginsScreen: Bool
 
   func body(content: Content) -> some View {
-    content.sheet(item: Binding(get: {
+    content.sheet(item: Binding<NativeIncomingPlugin?>(get: {
       model.pluginScreenIsVisible == inPluginsScreen ? model.pendingIncomingPlugin : nil
     }, set: { value in
       if value == nil { model.deferIncomingPlugin() }

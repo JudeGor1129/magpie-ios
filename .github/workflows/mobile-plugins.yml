@@ -1,0 +1,39 @@
+name: Mobile plugin regressions
+on:
+  push:
+    branches: [port/upstream-ios-20261212]
+    paths:
+      - 'CoreBridge/**'
+      - 'ci/full/test-plugins.sh'
+      - '.github/workflows/mobile-plugins.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mobile-plugin-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  plugins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      UPSTREAM_DIR: build/upstream
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash ci/full/prepare.sh source
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version-file: build/upstream/go.mod
+          cache-dependency-path: build/upstream/go.sum
+      - run: python3 CoreBridge/prepare.py
+      - run: bash ci/full/test-plugins.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: mobile-plugin-checks-${{ github.run_id }}
+          path: build/full/tests/plugin-summary.json
+          if-no-files-found: error
+          retention-days: 7

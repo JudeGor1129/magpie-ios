@@ -7,10 +7,12 @@ for script in plugins/library/client.js plugins.js app.js start.js; do
 done
 bun_version=1.4.2
 if ! command -v bun >/dev/null 2>&1 || [[ "$(bun --version)" != "$bun_version" ]]; then
+  bun_os=linux
+  if [[ "$(uname -s)" == Darwin ]]; then bun_os=darwin; fi
   bun_arch=x64
-  if [[ "$(uname -m)" == arm64 ]]; then bun_arch=aarch64; fi
-  npm install --prefix "$RUNNER_TEMP/magpie-bun" --ignore-scripts --no-fund --no-audit "@oven/bun-darwin-$bun_arch@$bun_version"
-  export PATH="$RUNNER_TEMP/magpie-bun/node_modules/@oven/bun-darwin-$bun_arch/bin:$PATH"
+  case "$(uname -m)" in arm64|aarch64) bun_arch=aarch64 ;; esac
+  npm install --prefix "$RUNNER_TEMP/magpie-bun" --ignore-scripts --no-fund --no-audit "@oven/bun-$bun_os-$bun_arch@$bun_version"
+  export PATH="$RUNNER_TEMP/magpie-bun/node_modules/@oven/bun-$bun_os-$bun_arch/bin:$PATH"
 fi
 [[ "$(bun --version)" == "$bun_version" ]]
 (

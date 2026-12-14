@@ -187,6 +187,7 @@ struct NativePluginsScreen: View {
           .fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 10) {
           Button {
+            model.pluginFilePickerIsVisible = true
             showingLocalPluginImporter = true
           } label: {
             Label("导入插件", systemImage: "square.and.arrow.down")
@@ -217,6 +218,8 @@ struct NativePluginsScreen: View {
       }
     }
     .sheet(isPresented: $showingLocalPluginImporter, onDismiss: {
+      model.pluginFilePickerIsVisible = false
+      defer { model.advanceIncomingItems() }
       guard let result = pickedPlugin else { return }
       pickedPlugin = nil
       switch result {

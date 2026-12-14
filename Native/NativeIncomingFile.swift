@@ -96,7 +96,8 @@ enum NativeIncomingReader {
     if isLink {
       guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
             !text.contains(where: { $0.isNewline }), let link = URL(string: text),
-            let scheme = link.scheme?.lowercased(), ["magpie", "https", "http"].contains(scheme) else {
+            let scheme = link.scheme?.lowercased(), ["magpie", "https", "http"].contains(scheme),
+            scheme == "magpie" || link.host?.isEmpty == false else {
         return .failure("请分享 Magpie 导入链接、网页链接或插件文件。", inboxFile: inboxFile)
       }
       return .link(link, inboxFile: inboxFile)

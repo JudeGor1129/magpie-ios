@@ -102,11 +102,12 @@ final class ShareViewController: UIViewController {
         let urlID = UTType.url.identifier
         let fileID = UTType.fileURL.identifier
         let isFile = provider.hasItemConformingToTypeIdentifier(fileID)
-        var attachment = isFile || ShareInbox.isScriptOrPackage(suggested) || ids.contains {
-            guard let type = UTType($0) else { return false }
-            return type.conforms(to: .sourceCode) || type.conforms(to: .archive) || ShareInbox.isScriptOrPackage(type.preferredFilenameExtension.map { "file." + $0 })
-        }
-        for id in ids where id != urlID && id != fileID {
+        let representations = ids.filter { $0 != urlID && $0 != fileID }
+        let pluginTypes = representations.filter { ShareInbox.isPluginType($0) }
+        let otherTypes = representations.filter { !pluginTypes.contains($0) }
+        var attachment = isFile || ShareInbox.isScriptOrPackage(suggested) || !pluginTypes.isEmpty
+        let fileTypes = pluginTypes + otherTypes
+        for id in fileTypes {
             let result: ShareInbox.Representation = await withCheckedContinuation { continuation in
                 _ = provider.loadFileRepresentation(forTypeIdentifier: id) { url, _ in
                     guard let url else {
@@ -178,6 +179,13 @@ private enum ShareInbox {
         } catch {
             return nil
         }
+    }
+
+    static func isPluginType(_ identifier: String) -> Bool {
+        guard let type = UTType(identifier) else { return false }
+        if type.conforms(to: .sourceCode) || type.conforms(to: .archive) { return true }
+        guard let ext = type.preferredFilenameExtension else { return false }
+        return isScriptOrPackage("file." + ext)
     }
 
     static func isScriptOrPackage(_ name: String?) -> Bool {

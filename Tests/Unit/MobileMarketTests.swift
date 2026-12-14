@@ -149,7 +149,7 @@ final class MobileMarketTests: XCTestCase {
     coreURL: URL,
     path: String,
     method: String,
-    body: [String: String]?,
+    body: [String: String]? = nil,
     timeout: TimeInterval
   ) async throws -> MobileMarketHTTPResponse {
     guard var components: URLComponents = URLComponents(url: coreURL, resolvingAgainstBaseURL: false) else {
