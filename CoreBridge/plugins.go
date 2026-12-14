@@ -613,11 +613,12 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			}
 			relative, err := filepath.Rel(stagingRoot, modulePath)
 			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-				return api.OnLoadResult{}, errors.New("插件引用了压缩包外的依赖")
+				return api.OnLoadResult{}, fmt.Errorf("插件解析路径越过包目录：path=%q root=%q relative=%q", modulePath, stagingRoot, relative)
 			}
-			contents, ok := bundle.files[filepath.ToSlash(relative)]
+			relative = filepath.ToSlash(filepath.Clean(relative))
+			contents, ok := bundle.files[relative]
 			if !ok {
-				return api.OnLoadResult{}, errors.New("插件引用了压缩包外的依赖")
+				return api.OnLoadResult{}, fmt.Errorf("插件解析到归档外文件：path=%q root=%q relative=%q", modulePath, stagingRoot, relative)
 			}
 			source := string(contents)
 			loader := api.LoaderJS
