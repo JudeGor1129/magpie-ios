@@ -19,15 +19,15 @@ fi
 ) | tee build/full/tests/plugins.jsonl
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^TestMobileProvider' ./internal/plugin
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestMobileProvider|TestIOSNPM|TestIOSGitHub)' ./internal/plugin
 ) | tee -a build/full/tests/plugins.jsonl
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestQuotasOverLAN|TestIOSGatewayBatchSnapshot|TestIOSGatewayBatchLifecycle|TestIOSGatewayBatchTracksRequestsStartedAfterBegin)$' ./internal/gateway
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestQuotasOverLAN|TestIOSGatewayBatchSnapshot|TestIOSGatewayRequestEvents|TestIOSGatewayBatchLifecycle|TestIOSGatewayBatchTracksRequestsStartedAfterBegin)$' ./internal/gateway
 ) | tee -a build/full/tests/plugins.jsonl
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestIOSWebShareHandler|TestIOSLibrary)' ./internal/gui ./internal/library
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestIOSWebShareHandler|TestIOSLibrary|TestMobileMarket)' ./internal/gui ./internal/library
 ) | tee -a build/full/tests/plugins.jsonl
 python3 - <<'PY'
 import json
@@ -46,6 +46,7 @@ required: set[str] = {
   'TestIOSWebShareHandlerAllowsAuthenticatedLANPeerWithoutClientCertificate',
   'TestIOSWebShareHandlerServesPageAndAPIToSeparateBrowsers',
   'TestIOSGatewayBatchSnapshot',
+  'TestIOSGatewayRequestEvents',
   'TestIOSGatewayBatchLifecycle',
   'TestIOSGatewayBatchTracksRequestsStartedAfterBegin',
   'TestIOSLibraryPackages',
@@ -61,11 +62,26 @@ required: set[str] = {
   'TestIOSPluginBundleBuildMatchesProviderHostContract',
   'TestIOSPluginBundleProviderRoundTrip',
   'TestIOSPluginBundleStandaloneAndWrapped',
+  'TestMobileMarketAddInvokeRemove',
+  'TestMobileMarketNPMMiddlewareTransformsRequestAndRemoves',
   'TestMobileProviderEntryUsesGeneratedServerExport',
+  'TestMobileProviderEntryPrefersExportsRootToLegacyMain',
+  'TestMobileProviderCustomLoaderFetchReturnsPluginResponse',
   'TestMobileProviderFactoryStaticModelsAPIKeyAndLoader',
   'TestMobileProviderBundleToolLoadsAndRunsWithoutProvider',
   'TestMobileProviderFetchRequestUsesGoHTTP',
   'TestMobileProviderCallAPIKeyLoadAndFetch',
+  'TestMobileProviderOAuthLoopbackAndRSA',
+  'TestMobileProviderRSARawPaddingRoundTrip',
+  'TestIOSNPMVersionRangeSemantics',
+  'TestIOSNPMDependencyAlias',
+  'TestIOSNPMTarballRejectsPackageEscape',
+  'TestIOSNPMVerifiesRegistryIntegrity',
+  'TestIOSNPMBundleDigestIncludesPackageIdentity',
+  'TestIOSGitHubSpecParser',
+  'TestIOSGitHubArchiveStripsSingleRoot',
+  'TestIOSGitHubArchiveRejectsSymlinks',
+  'TestIOSGitHubPackageNameResolvesRegisteredBundle',
   'TestMobileProviderRespectsRefreshScope',
   'TestIOSPluginImportAcceptsDefaultHooksStrategiesAndUsage',
   'TestIOSBunHooksTypeScriptExecutes',

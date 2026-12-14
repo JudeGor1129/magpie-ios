@@ -18,7 +18,7 @@ private final class LocationProbe: CLLocationManager {
 
 final class NativeBackgroundSupportTests: XCTestCase {
   @MainActor
-  func testLegacyKeepaliveOptOutMigratesOnAndExplicitOptOutPersists() throws {
+  func testOptOutAndPowerSavingMigrationStayOff() throws {
     let name: String = "magpie.test.\(UUID().uuidString)"
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
@@ -30,95 +30,73 @@ final class NativeBackgroundSupportTests: XCTestCase {
     prefs.set(true, forKey: "magpie.background.defaultsMigrated")
 
     let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs)
-    XCTAssertTrue(support.audio)
-    XCTAssertTrue(support.location)
-    XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
-    XCTAssertTrue(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
-    XCTAssertTrue(prefs.bool(forKey: "magpie.background.gateway"))
-    XCTAssertTrue(prefs.bool(forKey: "magpie.background.defaultsMigrated"))
-    XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
-
-    prefs.set(false, forKey: "keepScreenAwakeForLocalService")
-    NativeBackgroundSupport.migrateDefaults(prefs)
-    XCTAssertFalse(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
-
-    support.setAudio(false)
-    support.setLocation(false)
-    support.setAudio(true)
-    support.setLocation(true)
     XCTAssertFalse(support.audio)
     XCTAssertFalse(support.location)
+    XCTAssertFalse(prefs.bool(forKey: "backgroundGraceEnabled"))
+    XCTAssertFalse(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
+    XCTAssertFalse(prefs.bool(forKey: "magpie.background.gateway"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
+
     support.setEnabled(true)
-    XCTAssertTrue(support.audioStatus.isEmpty)
-    XCTAssertTrue(support.locationStatus.isEmpty)
-    support.setEnabled(false)
     XCTAssertFalse(support.hasRunningResources)
+    XCTAssertTrue(support.audioStatus.contains("空闲"))
+    XCTAssertTrue(support.locationStatus.contains("空闲"))
+    support.setEnabled(false)
 
     let restored: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs)
     XCTAssertFalse(restored.audio)
     XCTAssertFalse(restored.location)
-    XCTAssertFalse(prefs.bool(forKey: "magpie.background.audio"))
-    XCTAssertFalse(prefs.bool(forKey: "magpie.background.location"))
   }
 
   @MainActor
-  func testKeepScreenAwakeDefaultsOnForNewInstall() throws {
+  func testPowerIntensiveOptionsDefaultOffForNewInstall() throws {
     let name: String = "magpie.test.\(UUID().uuidString)"
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
 
     NativeBackgroundSupport.migrateDefaults(prefs)
-    XCTAssertTrue(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
+    XCTAssertFalse(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
     XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
-    XCTAssertTrue(prefs.bool(forKey: "magpie.background.gateway"))
+    XCTAssertFalse(prefs.bool(forKey: "magpie.background.gateway"))
+    XCTAssertFalse(prefs.bool(forKey: "magpie.background.audio"))
+    XCTAssertFalse(prefs.bool(forKey: "magpie.background.location"))
     XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
   }
 
   @MainActor
-  func testServiceStartAutomaticallyStartsAudioAndRequestsAlwaysLocation() async throws {
+  func testAudioAndLocationRunOnlyDuringEnabledActiveRequest() async throws {
     let name: String = "magpie.test.\(UUID().uuidString)"
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
+    prefs.set(true, forKey: "magpie.background.audio")
+    prefs.set(true, forKey: "magpie.background.location")
     let probe: LocationProbe = LocationProbe()
     let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs, isApplicationActive: { probe.active }, makeLocationManager: { probe })
     defer { support.setEnabled(false) }
 
-    support.setEnabled(true)
-    XCTAssertEqual(probe.whenInUsePrompts, 0)
-    XCTAssertFalse(probe.updates)
     probe.active = true
     support.setEnabled(true)
-    XCTAssertTrue(support.audio)
-    XCTAssertTrue(support.location)
-    XCTAssertFalse(support.audioStatus.isEmpty)
+    XCTAssertFalse(support.hasRunningResources)
+    XCTAssertEqual(probe.whenInUsePrompts, 0)
+    support.setWorkActive(true)
+    XCTAssertTrue(support.hasRunningResources)
     XCTAssertEqual(probe.whenInUsePrompts, 1)
+    XCTAssertFalse(probe.updates)
 
-    probe.state = .authorizedWhenInUse
+    probe.state = .authorizedAlways
     support.locationManagerDidChangeAuthorization(probe)
     for _ in 0..<50 where !probe.updates {
       try await Task.sleep(for: .milliseconds(10))
     }
-    XCTAssertEqual(probe.alwaysPrompts, 1)
     XCTAssertTrue(probe.updates)
     XCTAssertTrue(probe.allowsBackgroundLocationUpdates)
     XCTAssertEqual(probe.desiredAccuracy, kCLLocationAccuracyThreeKilometers)
-    XCTAssertTrue(support.locationStatus.contains("始终允许"))
 
-    probe.state = .denied
-    support.locationManagerDidChangeAuthorization(probe)
-    for _ in 0..<50 where support.location {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTAssertFalse(support.location)
+    support.setWorkActive(false)
+    XCTAssertFalse(support.hasRunningResources)
     XCTAssertFalse(probe.updates)
     XCTAssertFalse(probe.allowsBackgroundLocationUpdates)
-    XCTAssertNil(probe.delegate)
-
     support.setEnabled(false)
-    XCTAssertFalse(support.hasRunningResources)
-    XCTAssertTrue(support.locationStatus.isEmpty)
-    XCTAssertTrue(support.audioStatus.isEmpty)
-    XCTAssertEqual(probe.alwaysPrompts, 1)
   }
 
   func testSilentTrackCanBeDecoded() throws {

@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct NativePluginSource {
+struct NativePluginSource: Sendable {
   var fileName: String
   var source: String
 }
@@ -102,6 +102,7 @@ struct NativePluginsScreen: View {
   @State private var selectedMode: PluginMode = .local
   @State private var showingRemotePage = false
   @State private var showingLocalPluginImporter = false
+  @State private var pickedPlugin: Result<[URL], Error>?
   @State private var openLocalWhenReady = false
 
   var body: some View {
@@ -129,11 +130,13 @@ struct NativePluginsScreen: View {
     }
     .magpieSheet()
     .onAppear {
+      model.pluginScreenIsVisible = true
       selectedMode = model.pageIsRemote ? .remote : .local
       if !model.pageIsRemote {
         activateLocalPlugins()
       }
     }
+    .onDisappear { model.pluginScreenIsVisible = false }
     .onChange(of: model.pageIsRemote) { _, isRemote in
       selectedMode = isRemote ? .remote : .local
       if !isRemote {
@@ -160,73 +163,15 @@ struct NativePluginsScreen: View {
     .sheet(isPresented: $showingRemotePage) {
       NativeWebScreen(model: model, requestedView: "plugins")
     }
-    .fileImporter(isPresented: $showingLocalPluginImporter, allowedContentTypes: [.zip, .item]) { result in
-      switch result {
-      case .success(let url):
-        importLocalPluginFile(url)
-      case .failure:
-        model.setNotice("未能读取所选插件文件。")
-      }
-    }
-  }
-
-  private func importLocalPluginFile(_ url: URL) {
-    guard model.localState == .running else {
-      model.setNotice("请先启动本机 Magpie 服务，再导入插件。")
-      return
-    }
-    guard url.startAccessingSecurityScopedResource() else {
-      model.setNotice("无法获得所选文件的读取权限。")
-      return
-    }
-    defer { url.stopAccessingSecurityScopedResource() }
-    if url.pathExtension.lowercased() == "zip" || NativePluginBundlePolicy.isStandalone(url.lastPathComponent) {
-      importLocalPluginBundleFile(url)
-      return
-    }
-    do {
-      try NativePluginFilePolicy.validateFilename(url.lastPathComponent)
-      let resourceValues = try? url.resourceValues(forKeys: [.fileSizeKey])
-      if let fileSize = resourceValues?.fileSize, fileSize > NativePluginFilePolicy.maximumByteCount {
-        throw NativePluginFileError.tooLarge
-      }
-      let handle: FileHandle = try FileHandle(forReadingFrom: url)
-      defer { try? handle.close() }
-      var data: Data = Data()
-      while data.count <= NativePluginFilePolicy.maximumByteCount {
-        let remaining: Int = NativePluginFilePolicy.maximumByteCount + 1 - data.count
-        guard let chunk: Data = try handle.read(upToCount: remaining), !chunk.isEmpty else { break }
-        data.append(chunk)
-      }
-      let plugin: NativePluginSource = try NativePluginFilePolicy.decode(fileName: url.lastPathComponent, data: data)
-      model.importLocalPlugin(name: plugin.fileName, source: plugin.source)
-    } catch let error as NativePluginFileError {
-      model.setNotice(error.localizedDescription)
-    } catch {
-      model.setNotice("无法读取所选插件文件。")
-    }
-  }
-
-  private func importLocalPluginBundleFile(_ url: URL) {
-    do {
-      let resourceValues = try? url.resourceValues(forKeys: [.fileSizeKey])
-      if let fileSize = resourceValues?.fileSize, fileSize > NativePluginBundlePolicy.maximumArchiveByteCount {
-        throw NativePluginBundleError.tooLarge
-      }
-      let handle: FileHandle = try FileHandle(forReadingFrom: url)
-      defer { try? handle.close() }
-      var data: Data = Data()
-      while data.count <= NativePluginBundlePolicy.maximumArchiveByteCount {
-        let remaining = NativePluginBundlePolicy.maximumArchiveByteCount + 1 - data.count
-        guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else { break }
-        data.append(chunk)
-      }
-      try NativePluginBundlePolicy.validate(fileName: url.lastPathComponent, data: data)
-      model.importLocalPluginBundle(data: data, fileName: url.lastPathComponent)
-    } catch let error as NativePluginBundleError {
-      model.setNotice(error.localizedDescription)
-    } catch {
-      model.setNotice("无法读取插件 ZIP 文件。")
+    .modifier(NativeIncomingPluginModifier(model: model, inPluginsScreen: true))
+    .alert("Magpie", isPresented: Binding(get: {
+      model.pluginScreenIsVisible && !model.incomingSheetActive && model.notice != nil
+    }, set: { showing in
+      if !showing { model.clearNotice() }
+    })) {
+      Button("知道了") { model.clearNotice() }
+    } message: {
+      Text(model.notice ?? "")
     }
   }
 
@@ -236,7 +181,7 @@ struct NativePluginsScreen: View {
         Label(model.localState.title, systemImage: localStatusSymbol)
           .font(.subheadline.weight(.semibold))
           .accessibilityIdentifier("magpie.plugins.localStatus")
-        Text("支持 JS/TS 工具、Bun 请求钩子、.bundle、*.bundle.js 和包含 package.json 的 ZIP。仅导入可信来源。")
+        Text("插件页可安装 npm 包和公开 GitHub 插件；本机会校验依赖并打包。也支持导入 JS/TS 工具、Bun 请求钩子、.bundle、*.bundle.js 和 ZIP。仅导入可信来源。")
           .font(.footnote)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -254,7 +199,7 @@ struct NativePluginsScreen: View {
               .font(.caption)
           }
         }
-        Text("独立 Bundle 最多 12 MiB。ZIP 最多 20 MiB、256 项，展开后最多 30 MiB，需自带依赖。支持工具、API Key、模型列表和标准 HTTP 请求。OAuth、交互式认证、自定义 Fetch 和完整 Bun 运行时需用远程实例。")
+        Text("独立 Bundle 最多 12 MiB。ZIP 最多 20 MiB、256 项，展开后最多 30 MiB，需自带依赖。支持工具、Provider API Key、模型列表、标准 HTTP 和兼容 OAuth。完整 Bun、桌面进程、原生 Node 模块及自定义 Fetch 插件仍需远程实例。")
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -269,6 +214,25 @@ struct NativePluginsScreen: View {
         localPageUnavailable
       } else {
         NativeWebScreen(model: model, requestedView: "plugins")
+      }
+    }
+    .sheet(isPresented: $showingLocalPluginImporter, onDismiss: {
+      guard let result = pickedPlugin else { return }
+      pickedPlugin = nil
+      switch result {
+      case .success(let urls):
+        guard let url = urls.first, url.isFileURL else {
+          model.setNotice("未能读取所选插件文件。")
+          return
+        }
+        model.handleIncomingURL(url)
+      case .failure(let error):
+        if !(error is CancellationError) { model.setNotice("未能读取所选插件文件。") }
+      }
+    }) {
+      NativeDocumentPicker(contentTypes: [.zip, .item], allowsMultipleSelection: false) { result in
+        pickedPlugin = result
+        showingLocalPluginImporter = false
       }
     }
   }

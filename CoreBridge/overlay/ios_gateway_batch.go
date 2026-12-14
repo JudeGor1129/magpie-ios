@@ -2,6 +2,8 @@ package gateway
 
 import "sync"
 
+var IOSWorkChanged = func() {}
+
 func (s *Server) IOSGatewayPending() int {
 	if s == nil {
 		return 0

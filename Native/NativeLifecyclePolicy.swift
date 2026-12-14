@@ -33,13 +33,13 @@ enum NativeForegroundPageAction: Equatable {
 }
 
 enum NativeLifecyclePolicy {
-  static let fallbackBackgroundExecutionDuration: TimeInterval = 25
-
-  static func graceRemaining(system: TimeInterval, elapsed: TimeInterval) -> TimeInterval {
-    guard system.isFinite, system < TimeInterval.greatestFiniteMagnitude else {
-      return max(0, fallbackBackgroundExecutionDuration - elapsed)
-    }
+  static func graceRemaining(system: TimeInterval) -> TimeInterval? {
+    guard system.isFinite, system < TimeInterval.greatestFiniteMagnitude else { return nil }
     return max(0, system - 1.5)
+  }
+
+  static func shouldStartGatewayContinuation(userRequested: Bool, systemTaskAllowed: Bool, hasPendingGatewayWork: Bool) -> Bool {
+    userRequested && systemTaskAllowed && hasPendingGatewayWork
   }
 
   static func canBeginBackgroundExecution(

@@ -12,6 +12,15 @@ struct NativeRootLifecycleModifier: ViewModifier {
       .onOpenURL { url in
         model.handleIncomingURL(url)
       }
+      .onChange(of: model.localState) { _, _ in
+        model.advanceIncomingItems()
+      }
+      .onChange(of: model.isImportingLocalPlugin) { _, importing in
+        if !importing { model.advanceIncomingItems() }
+      }
+      .onChange(of: model.pluginScreenIsVisible) { _, visible in
+        if !visible { model.advanceIncomingItems() }
+      }
       .onChange(of: scenePhase, initial: true) { _, phase in
         model.updateActivity(phase)
       }
@@ -27,20 +36,64 @@ struct NativeRootPresentationStateModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: model.pendingImport?.id) { _, value in
+      .onChange(of: model.pendingImport?.id, initial: true) { _, value in
         showingImport = value != nil
       }
-      .onChange(of: model.pendingRemoteLink?.id) { _, value in
+      .onChange(of: model.pendingRemoteLink?.id, initial: true) { _, value in
         showingRemoteLink = value != nil
       }
-      .onChange(of: model.notice) { _, value in
-        showingNotice = value != nil
+      .onChange(of: model.notice != nil && !model.pluginScreenIsVisible && !model.incomingSheetActive, initial: true) { _, visible in
+        showingNotice = visible
       }
       .onChange(of: model.selectedDocumentURL) { _, value in
         if let value {
           shareItem = NativeShareItem(url: value)
         }
       }
+  }
+}
+
+struct NativeIncomingPluginModifier: ViewModifier {
+  @ObservedObject var model: NativeHostModel
+  let inPluginsScreen: Bool
+
+  func body(content: Content) -> some View {
+    content.sheet(item: Binding(get: {
+      model.pluginScreenIsVisible == inPluginsScreen ? model.pendingIncomingPlugin : nil
+    }, set: { value in
+      if value == nil { model.deferIncomingPlugin() }
+    }), onDismiss: {
+      model.incomingSheetDidDismiss()
+    }) { plugin in
+      NavigationStack {
+        List {
+          Section("将导入本机 Magpie") {
+            Label(plugin.fileName, systemImage: "puzzlepiece.extension")
+            Text("安装后可能立即启用并执行插件代码，读取或修改本机请求。仅在信任文件来源和内容时继续。")
+              .foregroundStyle(.secondary)
+          }
+          Section {
+            Button("信任并导入") { model.confirmIncomingPlugin(plugin) }
+              .disabled(model.localState != .running || model.isImportingLocalPlugin)
+              .accessibilityIdentifier("magpie.plugins.confirmImport")
+            if plugin.inboxFile != nil {
+              Button("从收件箱移除", role: .destructive) { model.cancelIncomingPlugin() }
+            }
+          }
+        }
+        .magpiePage()
+        .navigationTitle("导入插件？")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("取消") { model.deferIncomingPlugin() }
+          }
+        }
+      }
+      .magpieSheet()
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
+    }
   }
 }
 
@@ -54,10 +107,17 @@ struct NativeRootSheetsModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .sheet(isPresented: $showingImport, onDismiss: model.cancelImport) {
+      .modifier(NativeIncomingPluginModifier(model: model, inPluginsScreen: false))
+      .sheet(isPresented: $showingImport, onDismiss: {
+        model.cancelImport()
+        model.incomingSheetDidDismiss()
+      }) {
         importSheet
       }
-      .sheet(isPresented: $showingRemoteLink, onDismiss: model.cancelRemoteSignInLink) {
+      .sheet(isPresented: $showingRemoteLink, onDismiss: {
+        model.cancelRemoteSignInLink()
+        model.incomingSheetDidDismiss()
+      }) {
         remoteLinkSheet
       }
       .sheet(item: $shareItem) { item in
@@ -111,6 +171,15 @@ struct NativeRootAlertsModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      .onChange(of: browserDestination?.id) { _, destination in
+        if destination == nil { model.advanceIncomingItems() }
+      }
+      .onChange(of: model.pendingExternalURL) { _, url in
+        if url == nil && browserDestination == nil { model.advanceIncomingItems() }
+      }
+      .onChange(of: model.notice) { _, notice in
+        if notice == nil { model.advanceIncomingItems() }
+      }
       .confirmationDialog(externalTitle, isPresented: externalDialogBinding, titleVisibility: .visible) {
         if let pendingURL = model.pendingExternalURL,
            let destination = NativeBrowserURLPolicy.externalDestination(from: pendingURL) {

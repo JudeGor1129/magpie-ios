@@ -130,3 +130,21 @@ func TestIOSGatewayBatchLifecycle(t *testing.T) {
 		t.Fatal("stopped gateway retained requests in the batch")
 	}
 }
+
+func TestIOSGatewayRequestEvents(t *testing.T) {
+	var s Server
+	t.Cleanup(s.idle.stop)
+	previous := IOSWorkChanged
+	defer func() { IOSWorkChanged = previous }()
+	var events []int
+	IOSWorkChanged = func() { events = append(events, s.IOSGatewayPending()) }
+	first := iosHoldGatewayRequest(t, &s)
+	second := iosHoldGatewayRequest(t, &s)
+	first()
+	second()
+	plain := s.counted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	plain.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/health", nil))
+	if len(events) != 4 || events[0] != 1 || events[1] != 2 || events[2] != 1 || events[3] != 0 {
+		t.Fatalf("gateway events = %v", events)
+	}
+}

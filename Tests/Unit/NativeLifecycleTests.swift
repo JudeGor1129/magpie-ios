@@ -3,7 +3,7 @@ import XCTest
 
 final class NativeLifecycleTests: XCTestCase {
   @MainActor
-  func testGatewayContinuationAutomationDefaultsOnAndPersistsChanges() throws {
+  func testSystemLiveActivityRequiresExplicitOptInAndPersistsChanges() throws {
     let name: String = "magpie.test.\(UUID().uuidString)"
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
@@ -13,19 +13,28 @@ final class NativeLifecycleTests: XCTestCase {
     prefs.set(false, forKey: "keepScreenAwakeForLocalService")
 
     let continuation: NativeGatewayContinuation = NativeGatewayContinuation(defaults: prefs)
-    XCTAssertTrue(continuation.automatic)
-    XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
-    XCTAssertTrue(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
+    XCTAssertFalse(continuation.allowsSystemTask)
+    XCTAssertFalse(prefs.bool(forKey: "backgroundGraceEnabled"))
+    XCTAssertFalse(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
     XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
-    continuation.setAutomatic(false)
-    XCTAssertFalse(continuation.automatic)
-    XCTAssertEqual(continuation.status, "自动锁屏处理已暂停。")
+    continuation.setAllowsSystemTask(true)
+    XCTAssertTrue(continuation.allowsSystemTask)
+    XCTAssertEqual(continuation.status, "已允许；点按按钮可提交当前模型请求。")
+    continuation.setAllowsSystemTask(false)
+    XCTAssertFalse(continuation.allowsSystemTask)
 
     let restored: NativeGatewayContinuation = NativeGatewayContinuation(defaults: prefs)
-    XCTAssertFalse(restored.automatic)
-    restored.setAutomatic(true)
-    XCTAssertTrue(restored.automatic)
-    XCTAssertEqual(restored.status, "自动锁屏处理已启用，等待本机服务运行。")
+    XCTAssertFalse(restored.allowsSystemTask)
+    restored.setAllowsSystemTask(true)
+    XCTAssertTrue(restored.allowsSystemTask)
+    XCTAssertEqual(restored.status, "已允许；点按按钮可提交当前模型请求。")
+  }
+
+  func testSystemContinuationRequiresExplicitUserPermissionAndWork() {
+    XCTAssertTrue(NativeLifecyclePolicy.shouldStartGatewayContinuation(userRequested: true, systemTaskAllowed: true, hasPendingGatewayWork: true))
+    XCTAssertFalse(NativeLifecyclePolicy.shouldStartGatewayContinuation(userRequested: false, systemTaskAllowed: true, hasPendingGatewayWork: true))
+    XCTAssertFalse(NativeLifecyclePolicy.shouldStartGatewayContinuation(userRequested: true, systemTaskAllowed: false, hasPendingGatewayWork: true))
+    XCTAssertFalse(NativeLifecyclePolicy.shouldStartGatewayContinuation(userRequested: true, systemTaskAllowed: true, hasPendingGatewayWork: false))
   }
 
   func testGatewayProgressTracksCompletedRequestsWithoutIncreasingBatch() throws {
@@ -173,16 +182,10 @@ final class NativeLifecycleTests: XCTestCase {
     ))
   }
 
-  func testSystemBudgetAndUnknownBudgetFallback() {
-    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: 75, elapsed: 26), 73.5)
-    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: 1, elapsed: 1), 0)
-    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: .greatestFiniteMagnitude, elapsed: 8), 17)
-    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: .infinity, elapsed: 30), 0)
-  }
-
-  func testUnknownBackgroundBudgetUsesFiniteFallback() {
-    XCTAssertEqual(NativeLifecyclePolicy.fallbackBackgroundExecutionDuration, 25)
-    XCTAssertEqual(NativeLifecyclePolicy.graceRemaining(system: .greatestFiniteMagnitude, elapsed: 8), 17)
-    XCTAssertLessThanOrEqual(NativeLifecyclePolicy.fallbackBackgroundExecutionDuration, 30)
+  func testSystemBudgetDoesNotInventUnknownExpiration() throws {
+    XCTAssertEqual(try XCTUnwrap(NativeLifecyclePolicy.graceRemaining(system: 75)), 73.5)
+    XCTAssertEqual(try XCTUnwrap(NativeLifecyclePolicy.graceRemaining(system: 1)), 0)
+    XCTAssertNil(NativeLifecyclePolicy.graceRemaining(system: .greatestFiniteMagnitude))
+    XCTAssertNil(NativeLifecyclePolicy.graceRemaining(system: .infinity))
   }
 }

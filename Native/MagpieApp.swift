@@ -4,7 +4,11 @@ import SwiftUI
 struct MagpieNativeApp: App {
   var body: some Scene {
     WindowGroup {
-      NativeRootView()
+      if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil && ProcessInfo.processInfo.environment["MAGPIE_UI_TEST"] == nil {
+        Color.clear
+      } else {
+        NativeRootView()
+      }
     }
   }
 }

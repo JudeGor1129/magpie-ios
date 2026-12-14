@@ -12,6 +12,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   private var player: AVAudioPlayer?
   private var manager: CLLocationManager?
   private var enabled: Bool = false
+  private var workActive: Bool = false
   private var interrupted: Bool = false
   private var sessionActive: Bool = false
   private var tracking: Bool = false
@@ -22,21 +23,23 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   var hasRunningResources: Bool { player != nil || sessionActive || manager != nil || tracking }
 
   static func migrateDefaults(_ defaults: UserDefaults) {
+    if !defaults.bool(forKey: "magpie.background.manualOnly.v207") {
+      defaults.set(false, forKey: "magpie.background.gateway")
+      defaults.set(true, forKey: "magpie.background.manualOnly.v207")
+    }
     let migrationKey: String = "magpie.background.defaultsMigrated"
     if !defaults.bool(forKey: migrationKey) {
-      for key in ["magpie.background.audio", "magpie.background.location", "backgroundGraceEnabled"] {
-        let stored: Any? = defaults.object(forKey: key)
-        if stored == nil || (stored as? Bool) == false { defaults.set(true, forKey: key) }
+      for key in ["magpie.background.audio", "magpie.background.location"] where defaults.object(forKey: key) == nil {
+        defaults.set(false, forKey: key)
       }
+      if defaults.object(forKey: "backgroundGraceEnabled") == nil { defaults.set(true, forKey: "backgroundGraceEnabled") }
       defaults.set(true, forKey: migrationKey)
     }
     let lockScreenMigrationKey: String = "magpie.background.lockScreenAutoEnabledMigrated"
     if !defaults.bool(forKey: lockScreenMigrationKey) {
-      defaults.set(true, forKey: "magpie.background.audio")
-      defaults.set(true, forKey: "magpie.background.location")
-      defaults.set(true, forKey: "backgroundGraceEnabled")
-      defaults.set(true, forKey: "magpie.background.gateway")
-      defaults.set(true, forKey: "keepScreenAwakeForLocalService")
+      if defaults.object(forKey: "backgroundGraceEnabled") == nil { defaults.set(true, forKey: "backgroundGraceEnabled") }
+      defaults.set(false, forKey: "magpie.background.gateway")
+      if defaults.object(forKey: "keepScreenAwakeForLocalService") == nil { defaults.set(false, forKey: "keepScreenAwakeForLocalService") }
       defaults.set(true, forKey: lockScreenMigrationKey)
     }
   }
@@ -47,8 +50,8 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     self.makeLocationManager = makeLocationManager
     NativeBackgroundSupport.migrateDefaults(defaults)
     super.init()
-    audio = defaults.object(forKey: "magpie.background.audio") as? Bool ?? true
-    location = defaults.object(forKey: "magpie.background.location") as? Bool ?? true
+    audio = defaults.object(forKey: "magpie.background.audio") as? Bool ?? false
+    location = defaults.object(forKey: "magpie.background.location") as? Bool ?? false
     defaults.set(audio, forKey: "magpie.background.audio")
     defaults.set(location, forKey: "magpie.background.location")
     NotificationCenter.default.addObserver(self, selector: #selector(interruption(_:)), name: AVAudioSession.interruptionNotification, object: nil)
@@ -56,11 +59,12 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   }
 
   func setEnabled(_ value: Bool) {
+    guard enabled != value else { return }
     enabled = value
     if value {
-      syncAudio()
-      syncLocation(prompt: true)
+      syncResources()
     } else {
+      workActive = false
       releaseAudio()
       stopLocation()
       audioStatus = ""
@@ -68,19 +72,39 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     }
   }
 
+  func setWorkActive(_ value: Bool) {
+    guard workActive != value else { return }
+    workActive = value
+    syncResources()
+  }
+
+  private func syncResources() {
+    guard enabled && workActive else {
+      releaseAudio()
+      stopLocation()
+      if enabled {
+        audioStatus = "请求空闲，音频和定位已暂停"
+        locationStatus = "请求空闲，定位已暂停"
+      }
+      return
+    }
+    syncAudio()
+    syncLocation(prompt: true)
+  }
+
   func setAudio(_ value: Bool) {
     guard !value || enabled else { return }
     audio = value
     defaults.set(value, forKey: "magpie.background.audio")
     interrupted = false
-    syncAudio()
+    if workActive { syncAudio() } else { releaseAudio(); audioStatus = "请求空闲，音频已暂停" }
   }
 
   func setLocation(_ value: Bool) {
     guard !value || enabled else { return }
     location = value
     defaults.set(value, forKey: "magpie.background.location")
-    syncLocation(prompt: value)
+    if workActive { syncLocation(prompt: value) } else { stopLocation(); locationStatus = "请求空闲，定位已暂停" }
   }
 
   nonisolated static func silentTrack() -> Data {
@@ -106,7 +130,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   }
 
   private func syncAudio() {
-    guard enabled, audio else { releaseAudio(); audioStatus = ""; return }
+    guard enabled && workActive, audio else { releaseAudio(); audioStatus = enabled ? "请求空闲，音频已暂停" : ""; return }
     guard !interrupted, player?.isPlaying != true else { return }
     let session: AVAudioSession = .sharedInstance()
     do {
@@ -163,7 +187,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   }
 
   private func syncLocation(prompt: Bool) {
-    guard enabled, location else { stopLocation(); locationStatus = ""; return }
+    guard enabled && workActive, location else { stopLocation(); locationStatus = enabled ? "请求空闲，定位已暂停" : ""; return }
     let source: CLLocationManager = manager ?? makeLocationManager()
     if manager == nil {
       manager = source

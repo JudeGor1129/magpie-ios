@@ -11,6 +11,7 @@ char *MagpieLastError(void);
 char *MagpieImportURL(char *link);
 char *MagpieSetLocalGateway(char *host, char *port, int enabled, int rotate);
 char *MagpieLocalGatewayInfo(int reveal);
+void MagpieObserveGatewayWork(void (*observer)(void));
 int MagpieGatewayPending(void);
 int MagpieGatewayBeginBatch(void);
 int MagpieGatewayBatchPending(void);

@@ -29,7 +29,7 @@ struct NativeSettingsScreen: View {
           Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
             .accessibilityIdentifier("magpie.settings.keepAwake")
           NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
-          Text("静音音频和低精度定位会增加耗电。锁屏后持续定位需要授予“始终允许”；iOS 仍可能提前暂停本机服务。")
+          Text("后台请求空闲时音频与定位保持关闭。仅当锁屏时已有请求且你打开相应选项，系统才会尝试运行它们；这些方式会增加耗电，iOS 仍可能暂停服务。")
             .font(.footnote).foregroundStyle(.secondary)
           NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
         }
@@ -67,9 +67,7 @@ struct NativeSettingsScreen: View {
         }
 
         Section("插件运行") {
-          Text("左上角菜单 → 插件管理与运行 → 导入插件。本机支持 Go 插件、网关中间件、兼容的 Bun 请求钩子和 OpenCode 工具。")
-            .font(.footnote)
-          Text("单文件脚本使用内置解释器。依赖完整 Bun、npm 或桌面进程的插件请用远程实例。")
+          Text("插件管理页支持从 npm 和公开 GitHub 安装插件，本机会下载依赖并打包 JS/TS。单文件脚本使用内置解释器；需要完整 Bun、原生 Node 模块或桌面进程的插件请用远程实例。")
             .font(.footnote)
             .foregroundStyle(.secondary)
         }
@@ -129,8 +127,13 @@ struct NativeSettingsScreen: View {
         model.webShare.hideKey()
         model.hideLocalGatewayAPIKey()
       }
-      .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-        model.selectDocument(result)
+      .sheet(isPresented: $showingFileImporter) {
+        NativeDocumentPicker(contentTypes: [.item], allowsMultipleSelection: true) { result in
+          showingFileImporter = false
+          Task { @MainActor in
+            model.selectDocument(result)
+          }
+        }
       }
       .confirmationDialog("停止本机服务？", isPresented: $showingStop, titleVisibility: .visible) {
         Button("停止", role: .destructive) { model.stopLocal() }

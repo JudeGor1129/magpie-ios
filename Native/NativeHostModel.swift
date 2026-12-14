@@ -99,7 +99,10 @@ final class NativeHostModel: ObservableObject {
   }
 
   @Published private(set) var localState: LocalState = .stopped {
-    didSet { syncSupport() }
+    didSet {
+      syncSupport()
+      if localState == .running { processSharedInbox() }
+    }
   }
   @Published private(set) var localURL: URL?
   @Published private(set) var pageURL: URL?
@@ -165,11 +168,31 @@ final class NativeHostModel: ObservableObject {
   let gatewayContinuation: NativeGatewayContinuation = NativeGatewayContinuation()
   let backgroundSupport: NativeBackgroundSupport = NativeBackgroundSupport()
   private var graceWatch: Task<Void, Never>?
+  private var gatewayEvents: AnyCancellable?
+  private static let workNotification: Notification.Name = Notification.Name("MagpieLocalWorkChanged")
+
+  private func observeGateway() {
+    gatewayEvents = NotificationCenter.default.publisher(for: Self.workNotification).sink { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, self.localState == .running else { return }
+        self.gatewayContinuation.refreshPending()
+        self.syncSupport()
+        if self.appActivity == .background { self.beginBackgroundGraceIfNeeded(for: .localWork) }
+        self.endBackgroundGraceIfLocalWorkIsComplete()
+      }
+    }
+    MagpieObserveGatewayWork {
+      DispatchQueue.main.async {
+        NotificationCenter.default.post(name: NativeHostModel.workNotification, object: nil)
+      }
+    }
+  }
 
   private func syncSupport() {
     let enabled: Bool = !isUITest && backgroundGraceEnabled && localState == .running
     backgroundSupport.setEnabled(enabled)
     gatewayContinuation.configure(enabled: enabled, foreground: sceneIsActive && appActivity == .foreground)
+    backgroundSupport.setWorkActive(enabled && MagpieGatewayPending() > 0 && !gatewayContinuation.accepted)
   }
   private var keyRequest: Int = 0
   private let credentialVault = NativeCredentialVault()
@@ -179,6 +202,14 @@ final class NativeHostModel: ObservableObject {
   private var startGeneration = 0
   private var coreStartAttempted = false
   private var selectedDocumentHasAccess = false
+  @Published private(set) var pendingIncomingPlugin: NativeIncomingPlugin?
+  @Published var pluginScreenIsVisible = false
+  private var incomingURLs: [URL] = []
+  private var incomingItem: NativeIncomingItem?
+  private var shareInboxInFlight = false
+  private var processedShareInboxPaths: Set<String> = []
+  private var pendingSharedInboxFile: URL?
+  @Published private(set) var incomingSheetActive = false
   private var pendingWebView: String?
   private var localWebSessionReady = false
   private var sceneIsActive = false
@@ -208,6 +239,11 @@ final class NativeHostModel: ObservableObject {
     let connectionRepository: NativeConnectionRepository = NativeConnectionRepository(rootURL: baseURL)
     repository = connectionRepository
     remoteConnections = testing ? [] : connectionRepository.load()
+    gatewayContinuation.onAcceptanceChange = { [weak self] _ in
+      self?.syncSupport()
+      self?.endBackgroundGraceIfLocalWorkIsComplete()
+    }
+    if !testing { observeGateway() }
     webShare.onConfigurationFinished = { [weak self] in
       self?.endBackgroundGraceIfLocalWorkIsComplete()
     }
@@ -216,7 +252,7 @@ final class NativeHostModel: ObservableObject {
   var foregroundNotice: String? {
     guard localState == .running else { return nil }
     return backgroundGraceEnabled
-      ? "后台保活已启用。iOS 26 会自动为当前模型请求申请锁屏继续处理；较早版本仅能申请有限后台时间。系统仍可能暂停服务。"
+      ? "后台按实际请求处理。系统锁屏任务需手动开启，iOS 仍可能暂停服务。"
       : "后台保活已关闭；本机服务仅保证前台运行。"
   }
 
@@ -323,6 +359,7 @@ final class NativeHostModel: ObservableObject {
         pageURL = localURL
       }
       applyIdleTimerPolicy()
+      processSharedInbox()
     case .background:
       sceneIsActive = false
       appActivity = .background
@@ -393,29 +430,25 @@ final class NativeHostModel: ObservableObject {
       return
     }
     backgroundTaskIdentifier = identifier
-    let began: TimeInterval = ProcessInfo.processInfo.systemUptime
     graceWatch?.cancel()
     graceWatch = Task { @MainActor [weak self] in
       while !Task.isCancelled {
         guard let self, self.backgroundExecution.activeGeneration == generation else { return }
         self.endBackgroundGraceIfLocalWorkIsComplete()
         guard self.backgroundExecution.activeGeneration == generation else { return }
-        let remaining: TimeInterval = NativeLifecyclePolicy.graceRemaining(
-          system: UIApplication.shared.backgroundTimeRemaining,
-          elapsed: ProcessInfo.processInfo.systemUptime - began
-        )
-        guard remaining > 0 else {
-          self.expireBackgroundGrace(generation: generation)
-          return
-        }
-        do { try await Task.sleep(for: .seconds(min(1, remaining))) } catch { return }
+        let remaining: TimeInterval? = NativeLifecyclePolicy.graceRemaining(system: UIApplication.shared.backgroundTimeRemaining)
+        let delay: TimeInterval = remaining.map { min(10, max(1, $0)) } ?? 10
+        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
       }
     }
   }
 
   private func expireBackgroundGrace(generation: Int) {
     guard finishBackgroundGrace(generation: generation) else { return }
-    notice = "本次有限后台处理时间已结束；iOS 可能暂停本机共享服务。"
+    syncSupport()
+    if hasPendingLocalWork && !gatewayContinuation.accepted {
+      gatewayContinuation.reportLimitedTimeEnded()
+    }
   }
 
   private func endBackgroundGraceIfLocalWorkIsComplete() {
@@ -687,9 +720,139 @@ final class NativeHostModel: ObservableObject {
     return true
   }
 
+  private var needsInboxScan = false
+
+  private func processSharedInbox() {
+    needsInboxScan = !isUITest
+    advanceIncomingItems()
+  }
+
+  func advanceIncomingItems() {
+    guard sceneIsActive, appActivity == .foreground, !shareInboxInFlight, !isImportingLocalPlugin,
+          !incomingSheetActive, pendingIncomingPlugin == nil, pendingImport == nil,
+          pendingRemoteLink == nil, pendingExternalURL == nil, notice == nil else { return }
+    guard localState == .running else {
+      if (isFailure || (localState == .stopped && coreStartAttempted)), !incomingURLs.isEmpty || incomingItem != nil {
+        incomingURLs.removeAll()
+        incomingItem = nil
+        notice = "本机服务未能启动。请重新打开 Magpie，再选择文件或导入链接。"
+      }
+      return
+    }
+    if let item = incomingItem {
+      incomingItem = nil
+      switch item {
+      case .plugin(let plugin):
+        if let file = plugin.inboxFile { processedShareInboxPaths.insert(file.path) }
+        incomingSheetActive = true
+        pendingIncomingPlugin = plugin
+      case .link(let url, let inboxFile):
+        guard !pluginScreenIsVisible else {
+          incomingItem = item
+          return
+        }
+        if let file = inboxFile { processedShareInboxPaths.insert(file.path) }
+        presentIncomingLink(url, inboxFile: inboxFile)
+      case .failure(let message, let inboxFile):
+        if let file = inboxFile { processedShareInboxPaths.insert(file.path) }
+        notice = inboxFile == nil ? message : message + "\n原文件已保留在分享收件箱。"
+      }
+      return
+    }
+    guard !incomingURLs.isEmpty || (needsInboxScan && !pluginScreenIsVisible) else { return }
+    let url = incomingURLs.isEmpty ? nil : incomingURLs.removeFirst()
+    let ignored = processedShareInboxPaths
+    if url == nil { needsInboxScan = false }
+    shareInboxInFlight = true
+    Task { [weak self] in
+      let item = await Task.detached(priority: .userInitiated) { () -> NativeIncomingItem? in
+        if let url {
+          return url.isFileURL ? NativeIncomingReader.read(url, fromInbox: false) : .link(url, inboxFile: nil)
+        }
+        do {
+          guard let file = try NativeIncomingReader.nextFile(excluding: ignored) else { return nil }
+          return NativeIncomingReader.read(file, fromInbox: true)
+        } catch {
+          return .failure("无法读取分享收件箱。请在 Magpie 的插件页选择“导入插件”。", inboxFile: nil)
+        }
+      }.value
+      guard let self else { return }
+      self.shareInboxInFlight = false
+      self.incomingItem = item
+      if url == nil, let item {
+        switch item {
+        case .failure(_, nil): break
+        default: self.needsInboxScan = true
+        }
+      }
+      self.advanceIncomingItems()
+    }
+  }
+
+  func confirmIncomingPlugin(_ plugin: NativeIncomingPlugin) {
+    guard pendingIncomingPlugin?.id == plugin.id else { return }
+    pendingIncomingPlugin = nil
+    let completion: (Bool) -> Void = { [weak self] succeeded in
+      guard let self else { return }
+      if succeeded {
+        self.removeSharedFile(plugin.inboxFile)
+      } else if plugin.inboxFile != nil {
+        self.notice = (self.notice ?? "插件未能导入。") + "\n原文件已保留在分享收件箱。"
+      } else if self.notice == nil {
+        self.notice = "插件未能导入，请稍后重新选择文件。"
+      }
+    }
+    switch plugin.content {
+    case .script(let script):
+      importLocalPlugin(name: script.fileName, source: script.source, completion: completion)
+    case .bundle(let data, let fileName):
+      importLocalPluginBundle(data: data, fileName: fileName, completion: completion)
+    }
+  }
+
+  func deferIncomingPlugin() {
+    pendingIncomingPlugin = nil
+  }
+
+  func cancelIncomingPlugin() {
+    guard let plugin = pendingIncomingPlugin else { return }
+    pendingIncomingPlugin = nil
+    removeSharedFile(plugin.inboxFile)
+  }
+
+  func incomingSheetDidDismiss() {
+    incomingSheetActive = false
+    advanceIncomingItems()
+  }
+
+  private func removeSharedFile(_ file: URL?) {
+    guard let file else { return }
+    Task.detached(priority: .utility) {
+      try? FileManager.default.removeItem(at: file)
+    }
+  }
+
+  private func removePendingSharedInboxFile() {
+    removeSharedFile(pendingSharedInboxFile)
+    pendingSharedInboxFile = nil
+  }
+
   func handleIncomingURL(_ url: URL) {
-    if url.scheme == NativeLoginPolicy.callbackScheme { return }
+    guard url.scheme != NativeLoginPolicy.callbackScheme else { return }
+    if !url.isFileURL, url.scheme?.lowercased() != "magpie", !incomingSheetActive,
+       pendingExternalURL == nil, pendingRemoteLink == nil, pendingImport == nil, notice == nil {
+      presentIncomingLink(url, inboxFile: nil)
+      return
+    }
+    incomingURLs.append(url)
+    if localState == .stopped { startLocalIfNeeded() }
+    advanceIncomingItems()
+  }
+
+  private func presentIncomingLink(_ url: URL, inboxFile: URL?) {
     if url.scheme?.lowercased() == "magpie" {
+      pendingSharedInboxFile = inboxFile
+      incomingSheetActive = true
       pendingImport = Self.makeImportPreview(from: url)
       return
     }
@@ -697,6 +860,8 @@ final class NativeHostModel: ObservableObject {
        components.queryItems?.contains(where: { $0.name == "k" }) == true {
       do {
         let parsed = try NativeEndpointPolicy.parseRemoteSignInLink(url.absoluteString)
+        pendingSharedInboxFile = inboxFile
+        incomingSheetActive = true
         pendingRemoteLink = NativeRemoteSignInPreview(endpoint: parsed.endpoint, webKey: parsed.webKey)
       } catch {
         notice = "登录链接无效或包含不支持的查询参数。"
@@ -704,24 +869,29 @@ final class NativeHostModel: ObservableObject {
       return
     }
     requestExternalURL(url)
+    if pendingExternalURL == url { removeSharedFile(inboxFile) }
   }
 
   func confirmRemoteSignInLink(_ preview: NativeRemoteSignInPreview) {
+    guard pendingRemoteLink?.id == preview.id else { return }
     pendingRemoteLink = nil
+    defer { pendingSharedInboxFile = nil }
     do {
       try saveRemoteConnection(name: preview.host, endpoint: preview.endpoint.absoluteString, webKey: preview.webKey, gatewayKey: "")
       guard let connection = remoteConnections.first(where: { $0.endpoint == preview.endpoint.absoluteString }) else {
         notice = "远程实例未能保存。"
         return
       }
-      openRemote(connection)
+      if openRemote(connection) { removePendingSharedInboxFile() }
     } catch {
       notice = error.localizedDescription
     }
   }
 
   func cancelRemoteSignInLink() {
+    guard pendingRemoteLink != nil else { return }
     pendingRemoteLink = nil
+    removePendingSharedInboxFile()
   }
 
   func localGatewayCACertificateFile() -> URL? {
@@ -828,16 +998,21 @@ final class NativeHostModel: ObservableObject {
     return .success(info)
   }
 
-  func importLocalPlugin(name: String, source: String) {
+  func importLocalPlugin(name: String, source: String, completion: ((Bool) -> Void)? = nil) {
     guard localState == .running else {
       notice = "请先启动本机 Magpie 服务，再导入插件。"
+      completion?(false)
       return
     }
-    guard !isImportingLocalPlugin else { return }
+    guard !isImportingLocalPlugin else {
+      completion?(false)
+      return
+    }
     do {
       _ = try NativePluginFilePolicy.decode(fileName: name, data: Data(source.utf8))
     } catch {
       notice = error.localizedDescription
+      completion?(false)
       return
     }
     isImportingLocalPlugin = true
@@ -853,23 +1028,30 @@ final class NativeHostModel: ObservableObject {
           self.notice = outcome.enabled
             ? "已导入本机插件，当前为启用状态：\(outcome.name)"
             : "本机插件已导入，保留原有停用状态：\(outcome.name)"
+          completion?(true)
         case .failure(let failure):
           self.notice = failure.message
+          completion?(false)
         }
       }
     }
   }
 
-  func importLocalPluginBundle(data archive: Data, fileName: String) {
+  func importLocalPluginBundle(data archive: Data, fileName: String, completion: ((Bool) -> Void)? = nil) {
     guard localState == .running else {
       notice = "请先启动本机 Magpie 服务，再导入插件。"
+      completion?(false)
       return
     }
-    guard !isImportingLocalPlugin else { return }
+    guard !isImportingLocalPlugin else {
+      completion?(false)
+      return
+    }
     do {
       try NativePluginBundlePolicy.validate(fileName: fileName, data: archive)
     } catch {
       notice = error.localizedDescription
+      completion?(false)
       return
     }
     let isSource: Bool = NativePluginBundlePolicy.isStandalone(fileName) && !archive.starts(with: [0x50, 0x4B, 0x03, 0x04])
@@ -884,17 +1066,21 @@ final class NativeHostModel: ObservableObject {
         case .success(let outcome):
           self.openLocalView("plugins")
           self.notice = outcome.enabled
-            ? "插件包已安全打包并登记；本机支持其中工具及部分 Provider 接口，OAuth 和交互式认证不支持。"
+            ? "插件包已安全打包并登记；本机支持其中工具、API Key 与兼容的 OAuth Provider。"
             : "插件包已打包并登记，但保留原有停用状态；本机支持范围包括工具和部分 Provider 接口。"
+          completion?(true)
         case .failure(let failure):
           self.notice = failure.message
+          completion?(false)
         }
       }
     }
   }
 
   func confirmImport(_ preview: NativeImportPreview) {
+    guard pendingImport?.id == preview.id, preview.rejection == nil else { return }
     pendingImport = nil
+    defer { pendingSharedInboxFile = nil }
     guard localState == .running, let localURL else {
       notice = "请先启动本地 Magpie 服务，再导入链接。"
       return
@@ -922,10 +1108,13 @@ final class NativeHostModel: ObservableObject {
     pageDataStoreIdentifier = nil
     pageReloadRevision += 1
     pageMessage = "请在 Magpie 原版导入页面检查内容并确认保存。"
+    removePendingSharedInboxFile()
   }
 
   func cancelImport() {
+    guard pendingImport != nil else { return }
     pendingImport = nil
+    removePendingSharedInboxFile()
   }
 
   func requestExternalURL(_ url: URL) {
@@ -981,8 +1170,10 @@ final class NativeHostModel: ObservableObject {
       } else if let url = urls.first {
         notice = "已选择 \(url.lastPathComponent)，可以分享；尚未导入或修改 Magpie 配置。"
       }
-    case .failure:
-      notice = "已取消选择文件，或 iOS 无法读取所选文件。"
+    case .failure(let error):
+      if !(error is CancellationError) {
+        notice = "无法读取所选文件。"
+      }
     }
   }
 

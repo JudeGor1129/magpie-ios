@@ -3,6 +3,7 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,10 +27,11 @@ import (
 const mobileProviderPackageLimit = 30 << 20
 
 type mobileFetchInput struct {
-	Method  string            `json:"method"`
-	Headers map[string]string `json:"headers"`
-	Body    string            `json:"body"`
-	Proxy   string            `json:"proxy"`
+	Method     string            `json:"method"`
+	Headers    map[string]string `json:"headers"`
+	Body       string            `json:"body"`
+	BodyBase64 string            `json:"bodyBase64"`
+	Proxy      string            `json:"proxy"`
 }
 
 func mobileProviderExport(raw json.RawMessage) string {
@@ -49,7 +52,17 @@ func mobileProviderExport(raw json.RawMessage) string {
 }
 
 func mobileProviderEntry(spec string) (string, bool) {
-	if !filepath.IsAbs(spec) || MobileKind(spec) != "" {
+	if !filepath.IsAbs(spec) {
+		resolved, ok := IOSPackageTarget(spec)
+		if !ok {
+			return "", false
+		}
+		spec = resolved
+	}
+	if _, only := Middleware(spec); only {
+		return "", false
+	}
+	if MobileKind(spec) != "" {
 		return "", false
 	}
 	base := filepath.Join(settings.Dir(), "ios-plugins")
@@ -122,10 +135,10 @@ func mobileProviderEntry(spec string) (string, bool) {
 	}
 	entry := mobileProviderExport(pkg.Exports["./server"])
 	if entry == "" {
-		entry = strings.TrimSpace(pkg.Main)
+		entry = mobileProviderExport(pkg.Exports["."])
 	}
 	if entry == "" {
-		entry = mobileProviderExport(pkg.Exports["."])
+		entry = strings.TrimSpace(pkg.Main)
 	}
 	if entry == "" {
 		entry = "bundle.js"
@@ -173,6 +186,32 @@ func mobileProviderEntry(spec string) (string, bool) {
 	return path, true
 }
 
+func mobileProviderDataIdentity(file string) (string, string) {
+	folder := filepath.Dir(file)
+	key := filepath.Base(file)
+	if _, bundled := mobileProviderEntry(file); !bundled {
+		return folder, key
+	}
+	folder = filepath.Join(settings.Dir(), "ios-plugins")
+	key = filepath.Base(filepath.Dir(file))
+	manifestPath := filepath.Join(filepath.Dir(file), "package.json")
+	info, err := os.Lstat(manifestPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > mobileLimit {
+		return folder, key
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return folder, key
+	}
+	var manifest struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(data, &manifest) == nil && strings.TrimSpace(manifest.Name) != "" {
+		key = "package:" + strings.TrimSpace(manifest.Name)
+	}
+	return folder, key
+}
+
 type mobileProviderRuntime struct {
 	mu        sync.Mutex
 	spec      string
@@ -180,12 +219,63 @@ type mobileProviderRuntime struct {
 	options   map[string]any
 	providers []string
 	vm        *mobileVM
+	lastUsed  time.Time
 }
 
 var mobileProviderRuntimes = struct {
 	sync.Mutex
 	bySpec map[string]*mobileProviderRuntime
 }{bySpec: map[string]*mobileProviderRuntime{}}
+
+type mobileOAuthSession struct {
+	runtime  *mobileProviderRuntime
+	entry    Entry
+	provider string
+	account  string
+	again    string
+	proxy    string
+	expires  time.Time
+}
+
+var mobileOAuthSessions = struct {
+	sync.Mutex
+	byID map[string]mobileOAuthSession
+}{byID: map[string]mobileOAuthSession{}}
+
+func ValidateIOSPluginBundle(ctx context.Context, root string) error {
+	entry, ok := mobileProviderEntry(root)
+	if !ok {
+		return errors.New("iOS plugin bundle entry is invalid")
+	}
+	data, err := os.ReadFile(entry)
+	if err != nil {
+		return err
+	}
+	vm, err := mobileLoad(ctx, string(data), "")
+	if err != nil {
+		return err
+	}
+	payload := map[string]any{"spec": root, "options": map[string]any{}, "config": map[string]any{}}
+	var providers []string
+	if err := vm.call(ctx, "providerInit", payload, &providers); err != nil {
+		return fmt.Errorf("iOS plugin initialization failed: %w", err)
+	}
+	if len(providers) > 0 {
+		return nil
+	}
+	var hooks []string
+	if err := vm.call(ctx, "describe", nil, &hooks); err != nil {
+		return fmt.Errorf("iOS plugin entry is unsupported: %w", err)
+	}
+	var tools []Tool
+	if err := vm.call(ctx, "list", map[string]any{"options": map[string]any{}}, &tools); err != nil {
+		return fmt.Errorf("iOS plugin tool initialization failed: %w", err)
+	}
+	if len(hooks) == 0 && len(tools) == 0 {
+		return errors.New("npm package exposes no iOS provider, supported hook or OpenCode tool")
+	}
+	return nil
+}
 
 func mobileProviderRuntimeFor(ctx context.Context, e Entry) (*mobileProviderRuntime, error) {
 	entry, ok := mobileProviderEntry(e.Spec)
@@ -194,17 +284,28 @@ func mobileProviderRuntimeFor(ctx context.Context, e Entry) (*mobileProviderRunt
 	}
 	mobileProviderRuntimes.Lock()
 	defer mobileProviderRuntimes.Unlock()
-	if current := mobileProviderRuntimes.bySpec[e.Spec]; current != nil && current.entry == entry {
-		return current, nil
+	if current := mobileProviderRuntimes.bySpec[e.Spec]; current != nil {
+		if current.entry == entry {
+			current.lastUsed = time.Now()
+			return current, nil
+		}
+		delete(mobileProviderRuntimes.bySpec, e.Spec)
 	}
 	if len(mobileProviderRuntimes.bySpec) >= 8 {
-		return nil, errors.New("iOS bundled provider runtime capacity reached")
+		var oldestSpec string
+		var oldest time.Time
+		for spec, current := range mobileProviderRuntimes.bySpec {
+			if oldestSpec == "" || current.lastUsed.Before(oldest) {
+				oldestSpec, oldest = spec, current.lastUsed
+			}
+		}
+		delete(mobileProviderRuntimes.bySpec, oldestSpec)
 	}
 	vm, err := mobileOpen(ctx, e.Spec)
 	if err != nil {
 		return nil, err
 	}
-	current := &mobileProviderRuntime{spec: e.Spec, entry: entry, options: e.Options, vm: vm}
+	current := &mobileProviderRuntime{spec: e.Spec, entry: entry, options: e.Options, vm: vm, lastUsed: time.Now()}
 	var ids []string
 	if err := vm.call(ctx, "providerInit", mobileProviderPayload(e, nil, "", ""), &ids); err != nil {
 		return nil, err
@@ -216,6 +317,16 @@ func mobileProviderRuntimeFor(ctx context.Context, e Entry) (*mobileProviderRunt
 	}
 	mobileProviderRuntimes.bySpec[e.Spec] = current
 	return current, nil
+}
+
+func IOSPackageRuntimeChanged(name string) {
+	mobileProviderRuntimes.Lock()
+	defer mobileProviderRuntimes.Unlock()
+	for spec := range mobileProviderRuntimes.bySpec {
+		if spec == name || Name(spec) == name {
+			delete(mobileProviderRuntimes.bySpec, spec)
+		}
+	}
 }
 
 func mobileProviderPayload(e Entry, params map[string]any, provider, account string) map[string]any {
@@ -436,8 +547,11 @@ func mobileCall(ctx context.Context, method string, params, out any) error {
 		}
 		return mobileDecodeOutput(providers, out)
 	}
-	if method == "callback" || method == "authorize" {
-		return fmt.Errorf("iOS bundled provider method %q is unsupported: OAuth sessions are not implemented", method)
+	if method == "authorize" {
+		return mobileProviderAuthorize(ctx, input, out)
+	}
+	if method == "callback" {
+		return mobileProviderCallback(ctx, input, out)
 	}
 	provider, _ := input["provider"].(string)
 	if provider == "" {
@@ -460,10 +574,181 @@ func mobileCall(ctx context.Context, method string, params, out any) error {
 			return err
 		}
 		return mobileDecodeOutput(options, out)
-	case "prompt", "validate":
-		return fmt.Errorf("iOS bundled provider method %q is unsupported: interactive method prompts are not implemented", method)
+	case "prompt":
+		var result struct {
+			Prompt *Prompt `json:"prompt"`
+		}
+		if err := h.call(ctx, "providerPrompt", payload, &result); err != nil {
+			return err
+		}
+		return mobileDecodeOutput(result, out)
+	case "validate":
+		var result struct {
+			Error *string `json:"error"`
+		}
+		if err := h.call(ctx, "providerValidate", payload, &result); err != nil {
+			return err
+		}
+		return mobileDecodeOutput(result, out)
 	default:
 		return fmt.Errorf("iOS bundled provider method %q is unsupported", method)
+	}
+}
+
+func mobileProviderAuthorize(ctx context.Context, input map[string]any, out any) error {
+	provider, _ := input["provider"].(string)
+	if provider == "" {
+		return errors.New("iOS bundled provider authorize requires a provider id")
+	}
+	h, e, err := mobileProviderFor(ctx, provider)
+	if err != nil {
+		return err
+	}
+	method := int(mobileNumber(input["method"]))
+	var info struct {
+		Single  bool     `json:"single"`
+		Methods []Method `json:"methods"`
+	}
+	if err := h.call(ctx, "providerInfo", mobileProviderPayload(e, input, provider, ""), &info); err != nil {
+		return err
+	}
+	if method < 0 || method >= len(info.Methods) || info.Methods[method].Type != "oauth" {
+		return errors.New("iOS bundled provider method is not OAuth")
+	}
+	account, _ := input["account"].(string)
+	again, _ := input["again"].(string)
+	accountKey := mobileProviderAccount(provider, account, again, info.Single)
+	if accountKey == "" {
+		return errors.New("iOS bundled provider has no free account slot")
+	}
+	proxy, _ := input["proxy"].(string)
+	payload := mobileProviderPayload(e, input, provider, accountKey)
+	payload["authAccount"] = accountKey
+	payload["account"] = account
+	payload["again"] = again
+	payload["proxy"] = proxy
+	var authorization struct {
+		OK           bool   `json:"ok"`
+		Error        string `json:"error"`
+		Session      string `json:"session"`
+		URL          string `json:"url"`
+		Instructions string `json:"instructions"`
+		Method       string `json:"method"`
+		Opened       bool   `json:"opened"`
+	}
+	if err := h.call(ctx, "providerAuthorize", payload, &authorization); err != nil {
+		return err
+	}
+	if !authorization.OK {
+		if authorization.Error == "" {
+			return fmt.Errorf("%s sign-in could not be started", provider)
+		}
+		return errors.New(authorization.Error)
+	}
+	if authorization.Session == "" || len(authorization.Session) > 128 {
+		return errors.New("iOS bundled provider returned an invalid OAuth session")
+	}
+	now := time.Now()
+	mobileOAuthSessions.Lock()
+	for id, session := range mobileOAuthSessions.byID {
+		if now.After(session.expires) {
+			delete(mobileOAuthSessions.byID, id)
+		}
+	}
+	if len(mobileOAuthSessions.byID) >= 16 {
+		mobileOAuthSessions.Unlock()
+		return errors.New("too many iOS provider sign-ins are already running")
+	}
+	mobileOAuthSessions.byID[authorization.Session] = mobileOAuthSession{runtime: h, entry: e, provider: provider, account: accountKey, again: again, proxy: proxy, expires: now.Add(10 * time.Minute)}
+	mobileOAuthSessions.Unlock()
+	return mobileDecodeOutput(Authorization{Session: authorization.Session, URL: authorization.URL, Instructions: authorization.Instructions, Method: authorization.Method, Opened: authorization.Opened}, out)
+}
+
+func mobileProviderCallback(ctx context.Context, input map[string]any, out any) error {
+	sessionID, _ := input["session"].(string)
+	if sessionID == "" {
+		return errors.New("iOS bundled provider callback requires a session")
+	}
+	mobileOAuthSessions.Lock()
+	session, ok := mobileOAuthSessions.byID[sessionID]
+	delete(mobileOAuthSessions.byID, sessionID)
+	mobileOAuthSessions.Unlock()
+	if !ok || time.Now().After(session.expires) {
+		return errors.New("iOS provider sign-in session expired")
+	}
+	payload := mobileProviderPayload(session.entry, nil, session.provider, session.account)
+	payload["authAccount"] = session.account
+	payload["account"] = session.account
+	payload["proxy"] = session.proxy
+	payload["session"] = sessionID
+	payload["code"] = input["code"]
+	var result map[string]any
+	if err := session.runtime.call(ctx, "providerCallback", payload, &result); err != nil {
+		return err
+	}
+	if result == nil || mobileString(result["type"]) != "success" {
+		message := mobileString(result["error"])
+		if message == "" {
+			message = session.provider + " sign-in failed"
+		}
+		return errors.New(message)
+	}
+	provider := mobileString(result["provider"])
+	if provider == "" {
+		provider = session.provider
+	}
+	if !slices.Contains(session.runtime.providers, provider) {
+		return errors.New("iOS provider sign-in returned an undeclared provider")
+	}
+	var auth map[string]any
+	if _, hasRefresh := result["refresh"]; hasRefresh {
+		auth = map[string]any{"type": "oauth"}
+		for key, value := range result {
+			if key != "type" && key != "provider" {
+				auth[key] = value
+			}
+		}
+	} else if key := mobileString(result["key"]); key != "" {
+		auth = map[string]any{"type": "api", "key": key}
+		if metadata, ok := result["metadata"]; ok {
+			auth["metadata"] = metadata
+		}
+	} else if access := mobileString(result["access"]); access != "" {
+		auth = map[string]any{"type": "oauth", "access": access, "refresh": ""}
+		for key, value := range result {
+			if key != "type" && key != "provider" && key != "access" {
+				auth[key] = value
+			}
+		}
+	} else {
+		return errors.New("iOS provider sign-in returned no credentials")
+	}
+	account := session.account
+	if provider != session.provider {
+		var info struct {
+			Single bool `json:"single"`
+		}
+		if err := session.runtime.call(ctx, "providerInfo", mobileProviderPayload(session.entry, nil, provider, ""), &info); err != nil {
+			return err
+		}
+		account = mobileProviderAccount(provider, "new", "", info.Single)
+	}
+	if err := mobileProviderWriteAuth(provider, account, auth); err != nil {
+		return err
+	}
+	return mobileDecodeOutput(map[string]any{"ok": true, "provider": provider, "account": account}, out)
+}
+
+func mobileNumber(value any) float64 {
+	switch number := value.(type) {
+	case float64:
+		return number
+	case int:
+		return float64(number)
+	case int64:
+		return float64(number)
+	default:
+		return 0
 	}
 }
 
@@ -489,13 +774,27 @@ func mobileProviderFor(ctx context.Context, provider string) (*mobileProviderRun
 }
 
 func mobileProviderAPIKey(ctx context.Context, h *mobileProviderRuntime, e Entry, payload map[string]any, out any) error {
+	provider := mobileString(payload["provider"])
+	var info struct {
+		Single bool `json:"single"`
+	}
+	if err := h.call(ctx, "providerInfo", payload, &info); err != nil {
+		return err
+	}
+	account := mobileString(payload["account"])
+	again := mobileString(payload["again"])
+	accountKey := mobileProviderAccount(provider, account, again, info.Single)
+	if accountKey == "" {
+		return errors.New("iOS bundled provider has no free account slot")
+	}
+	payload["authAccount"] = accountKey
 	var result struct {
 		Type     string         `json:"type"`
 		Error    string         `json:"error"`
 		Provider string         `json:"provider"`
-		Key      string         `json:"key"`
-		Refresh  string         `json:"refresh"`
-		Access   string         `json:"access"`
+		Key      *string        `json:"key"`
+		Refresh  *string        `json:"refresh"`
+		Access   *string        `json:"access"`
 		Expires  any            `json:"expires"`
 		Metadata map[string]any `json:"metadata"`
 	}
@@ -508,40 +807,48 @@ func mobileProviderAPIKey(ctx context.Context, h *mobileProviderRuntime, e Entry
 	if result.Type != "success" {
 		return errors.New("iOS bundled provider API-key method returned no success result")
 	}
-	if result.Refresh != "" || result.Access != "" {
-		return errors.New("iOS bundled provider API-key method returned OAuth credentials, which are unsupported")
+	targetProvider := result.Provider
+	if targetProvider == "" {
+		targetProvider = provider
 	}
-	provider, _ := payload["provider"].(string)
-	if result.Provider != "" && result.Provider != provider {
-		return errors.New("iOS bundled provider API-key method cannot sign in to another provider")
+	if !slices.Contains(h.providers, targetProvider) {
+		return errors.New("iOS bundled provider sign-in returned an unknown provider")
 	}
-	key, _ := payload["key"].(string)
-	if result.Key != "" {
-		key = result.Key
+	if targetProvider != provider {
+		if err := h.call(ctx, "providerInfo", mobileProviderPayload(e, payload, targetProvider, ""), &info); err != nil {
+			return err
+		}
+		accountKey = mobileProviderAccount(targetProvider, "new", "", info.Single)
+		if accountKey == "" {
+			return errors.New("iOS bundled provider has no free account slot")
+		}
 	}
-	if key == "" {
-		return mobileDecodeOutput(map[string]any{"ok": false, "error": provider + "'s sign-in gave no key"}, out)
+	var auth map[string]any
+	if result.Refresh != nil {
+		auth = map[string]any{"type": "oauth", "refresh": *result.Refresh}
+		if result.Access != nil {
+			auth["access"] = *result.Access
+		}
+		if result.Expires != nil {
+			auth["expires"] = result.Expires
+		}
+	} else {
+		key := mobileString(payload["key"])
+		if result.Key != nil && *result.Key != "" {
+			key = *result.Key
+		}
+		if key == "" {
+			return mobileDecodeOutput(map[string]any{"ok": false, "error": provider + "'s sign-in gave no key"}, out)
+		}
+		auth = map[string]any{"type": "api", "key": key}
 	}
-	var info struct {
-		Single bool `json:"single"`
-	}
-	if err := h.call(ctx, "providerInfo", mobileProviderPayload(e, payload, provider, ""), &info); err != nil {
-		return err
-	}
-	account, _ := payload["account"].(string)
-	again, _ := payload["again"].(string)
-	accountKey := mobileProviderAccount(provider, account, again, info.Single)
-	if accountKey == "" {
-		return errors.New("iOS bundled provider has no free account slot")
-	}
-	auth := map[string]any{"type": "api", "key": key}
 	if len(result.Metadata) > 0 {
 		auth["metadata"] = result.Metadata
 	}
-	if err := mobileProviderWriteAuth(provider, accountKey, auth); err != nil {
+	if err := mobileProviderWriteAuth(targetProvider, accountKey, auth); err != nil {
 		return err
 	}
-	return mobileDecodeOutput(map[string]any{"ok": true, "provider": provider, "account": accountKey}, out)
+	return mobileDecodeOutput(map[string]any{"ok": true, "provider": targetProvider, "account": accountKey}, out)
 }
 
 func mobileProviderAccounts(p *Provider) {
@@ -663,6 +970,9 @@ func mobileFetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	if r.Provider == "" {
 		return nil, errors.New("iOS bundled provider fetch requires a provider id")
 	}
+	if len(r.Body) > mobileProviderPackageLimit {
+		return nil, errors.New("iOS bundled provider fetch request exceeds 30 MiB")
+	}
 	host, entry, err := mobileProviderFor(ctx, r.Provider)
 	if err != nil {
 		return nil, err
@@ -671,16 +981,31 @@ func mobileFetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	if account == "" {
 		account, _ = mobileProviderAuth(r.Provider, "")
 	}
-	payload := mobileProviderPayload(entry, map[string]any{"proxy": r.Proxy}, r.Provider, account)
+	choice := r.Proxy
+	if choice == "" {
+		choice = netproxy.Choice(ctx)
+	}
+	payload := mobileProviderPayload(entry, map[string]any{"proxy": choice}, r.Provider, account)
 	if r.Account != "" && mobileString(payload["authAccount"]) == "" {
 		return nil, errors.New("所选插件账户已不可用，请重新选择")
 	}
+	method := strings.TrimSpace(r.Method)
+	if method == "" {
+		method = http.MethodPost
+	}
+	headers := map[string]string{}
 	var options Options
 	if err := host.call(ctx, "providerLoad", payload, &options); err != nil {
 		return nil, err
 	}
-	if options.Fetch {
-		return nil, errors.New("iOS bundled provider custom loader fetch is unsupported")
+	if options.APIKey != "" {
+		if r.NPM == "@ai-sdk/anthropic" || r.NPM == "@ai-sdk/google-vertex/anthropic" {
+			headers["x-api-key"] = options.APIKey
+		} else if r.NPM == "@ai-sdk/google" {
+			headers["x-goog-api-key"] = options.APIKey
+		} else {
+			headers["Authorization"] = "Bearer " + options.APIKey
+		}
 	}
 	target := strings.TrimSpace(r.URL)
 	if target == "" {
@@ -690,43 +1015,99 @@ func mobileFetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.User != nil {
 		return nil, errors.New("iOS bundled provider fetch URL is invalid")
 	}
-	method := strings.TrimSpace(r.Method)
-	if method == "" {
-		method = http.MethodPost
+	for key, value := range options.Headers {
+		headers[key] = value
 	}
-	choice := r.Proxy
-	if choice == "" {
-		choice = netproxy.Choice(ctx)
+	for key, value := range r.Headers {
+		if !strings.HasPrefix(strings.ToLower(key), "x-magpie-") {
+			headers[key] = value
+		}
 	}
 	requestContext := netproxy.With(ctx, choice)
 	request, err := http.NewRequestWithContext(requestContext, method, parsed.String(), bytes.NewReader(r.Body))
 	if err != nil {
 		return nil, err
 	}
-	if r.NPM == "@ai-sdk/anthropic" || r.NPM == "@ai-sdk/google-vertex/anthropic" {
-		if options.APIKey != "" {
-			request.Header.Set("x-api-key", options.APIKey)
-		}
-	} else if r.NPM == "@ai-sdk/google" {
-		if options.APIKey != "" {
-			request.Header.Set("x-goog-api-key", options.APIKey)
-		}
-	} else if options.APIKey != "" {
-		request.Header.Set("Authorization", "Bearer "+options.APIKey)
-	}
-	for key, value := range options.Headers {
+	for key, value := range headers {
 		request.Header.Set(key, value)
 	}
-	for key, value := range r.Headers {
-		if !strings.HasPrefix(strings.ToLower(key), "x-magpie-") {
-			request.Header.Set(key, value)
+	if options.Fetch {
+		fetchPayload := mobileProviderPayload(entry, map[string]any{"proxy": choice}, r.Provider, account)
+		fetchPayload["fetchRequest"] = map[string]any{
+			"url": parsed.String(), "method": method, "headers": headers,
+			"bodyBase64": base64.StdEncoding.EncodeToString(r.Body),
 		}
+		var loaded struct {
+			Options
+			Response *mobileFetchResponse `json:"response"`
+		}
+		if err := host.call(ctx, "providerFetch", fetchPayload, &loaded); err != nil {
+			return nil, err
+		}
+		if loaded.Response == nil {
+			return nil, errors.New("iOS bundled provider loader fetch returned no response")
+		}
+		return loaded.Response.httpResponse(request)
 	}
 	response, err := mobileProviderClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
 	return response, nil
+}
+
+type mobileFetchResponse struct {
+	Status     int               `json:"status"`
+	StatusText string            `json:"statusText"`
+	URL        string            `json:"url"`
+	Headers    map[string]string `json:"headers"`
+	Body       string            `json:"body"`
+	BodyBase64 string            `json:"bodyBase64"`
+}
+
+func (r *mobileFetchResponse) httpResponse(request *http.Request) (*http.Response, error) {
+	if r == nil || r.Status < 100 || r.Status > 599 {
+		return nil, errors.New("iOS bundled provider loader returned an invalid response")
+	}
+	body := []byte(r.Body)
+	if r.BodyBase64 != "" {
+		decoded, err := base64.StdEncoding.DecodeString(r.BodyBase64)
+		if err != nil {
+			return nil, errors.New("iOS bundled provider loader returned an invalid body")
+		}
+		body = decoded
+	}
+	if len(body) > mobileProviderPackageLimit {
+		return nil, errors.New("iOS bundled provider loader response exceeds 30 MiB")
+	}
+	header := make(http.Header, len(r.Headers))
+	for key, value := range r.Headers {
+		if strings.ContainsAny(key, "\\r\\n") || strings.ContainsAny(value, "\\r\\n") {
+			return nil, errors.New("iOS bundled provider loader returned invalid response headers")
+		}
+		header.Set(key, value)
+	}
+	header.Del("Content-Encoding")
+	header.Del("Content-Length")
+	statusText := r.StatusText
+	if statusText == "" {
+		statusText = http.StatusText(r.Status)
+	}
+	responseURL := request.URL
+	if r.URL != "" {
+		parsed, err := url.ParseRequestURI(r.URL)
+		if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.User != nil {
+			return nil, errors.New("iOS bundled provider loader returned an invalid response URL")
+		}
+		responseURL = parsed
+	}
+	responseRequest := request.Clone(request.Context())
+	responseRequest.URL = responseURL
+	return &http.Response{
+		StatusCode: r.Status, Status: fmt.Sprintf("%d %s", r.Status, statusText), Header: header,
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)),
+		Request: responseRequest, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+	}, nil
 }
 
 func mobileProviderFetchRequest(ctx context.Context, target string, request mobileFetchInput) (map[string]any, error) {
@@ -738,8 +1119,19 @@ func mobileProviderFetchRequest(ctx context.Context, target string, request mobi
 	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.User != nil {
 		return nil, errors.New("iOS bundled fetch URL is invalid")
 	}
+	body := []byte(request.Body)
+	if request.BodyBase64 != "" {
+		decoded, decodeErr := base64.StdEncoding.DecodeString(request.BodyBase64)
+		if decodeErr != nil {
+			return nil, errors.New("iOS bundled fetch request body is invalid")
+		}
+		body = decoded
+	}
+	if len(body) > mobileProviderPackageLimit {
+		return nil, errors.New("iOS bundled fetch request exceeds 30 MiB")
+	}
 	requestContext := netproxy.With(ctx, request.Proxy)
-	req, err := http.NewRequestWithContext(requestContext, method, parsed.String(), strings.NewReader(request.Body))
+	req, err := http.NewRequestWithContext(requestContext, method, parsed.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -762,5 +1154,13 @@ func mobileProviderFetchRequest(ctx context.Context, target string, request mobi
 	for key := range response.Header {
 		headers[key] = response.Header.Get(key)
 	}
-	return map[string]any{"status": response.StatusCode, "headers": headers, "body": string(body)}, nil
+	responseURL := parsed.String()
+	if response.Request != nil && response.Request.URL != nil {
+		responseURL = response.Request.URL.String()
+	}
+	return map[string]any{
+		"status": response.StatusCode, "statusText": http.StatusText(response.StatusCode),
+		"url": responseURL, "headers": headers, "body": string(body),
+		"bodyBase64": base64.StdEncoding.EncodeToString(body),
+	}, nil
 }

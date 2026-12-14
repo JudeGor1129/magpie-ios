@@ -190,3 +190,56 @@ func TestMobileProviderCallAPIKeyLoadAndFetch(t *testing.T) {
 		t.Fatalf("Fetch body = %q, err=%v", body, err)
 	}
 }
+
+func TestMobileProviderEntryPrefersExportsRootToLegacyMain(t *testing.T) {
+	root := mobileProviderFixture(t, `export default function Plugin() { return {} }`)
+	manifest := `{"name":"fixture","main":"opencode.mjs","exports":{".":"./opencode2.mjs"}}`
+	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "opencode.mjs"), []byte(`export default function Legacy() { return {} }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "opencode2.mjs"), []byte(`export default function Modern() { return {} }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := mobileProviderEntry(root)
+	if !ok || entry != filepath.Join(root, "opencode2.mjs") {
+		t.Fatalf("entry = %q, %v", entry, ok)
+	}
+}
+
+func TestMobileProviderCustomLoaderFetchReturnsPluginResponse(t *testing.T) {
+	source := `export default async function Plugin() { return { auth: { provider: "fetch-fixture", methods: [{type:"api",label:"API key"}], loader: async getAuth => ({apiKey:(await getAuth()).key,baseURL:"https://api.example.test/v1",fetch:async (url,init) => new Response(JSON.stringify({url,method:init.method,authorization:init.headers.get("Authorization")}),{status:209,headers:{"X-Loader":"active"}})}) }, provider: { id:"fetch-fixture", name:"Fetch Fixture", npm:"@ai-sdk/openai-compatible", models: { "fixture-model": { id:"fixture-model", name:"Fixture Model", api:{id:"fixture-model",npm:"@ai-sdk/openai-compatible"}, limit:{context:8192,output:1024} } } } } }`
+	root := mobileProviderFixture(t, source)
+	ctx := context.Background()
+	entry, err := AddExact(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = Remove(ctx, entry.Spec) }()
+	var signedIn struct {
+		OK      bool   `json:"ok"`
+		Account string `json:"account"`
+	}
+	if err := Call(ctx, "apiKey", map[string]any{"provider": "fetch-fixture", "method": 0, "key": "test-key"}, &signedIn); err != nil || !signedIn.OK || signedIn.Account == "" {
+		t.Fatalf("API key sign-in failed: account=%q err=%v", signedIn.Account, err)
+	}
+	response, err := Fetch(ctx, FetchRequest{Provider: "fetch-fixture", Account: signedIn.Account, NPM: "@ai-sdk/openai-compatible", URL: "https://api.example.test/v1/chat/completions", Method: http.MethodPost, Body: []byte(`{"model":"fixture-model"}`), Proxy: "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	var result struct {
+		URL           string `json:"url"`
+		Method        string `json:"method"`
+		Authorization string `json:"authorization"`
+	}
+	if err != nil || response.StatusCode != 209 || response.Header.Get("X-Loader") != "active" || json.Unmarshal(body, &result) != nil {
+		t.Fatalf("custom loader response = status %d headers %v body %q err %v", response.StatusCode, response.Header, body, err)
+	}
+	if result.URL != "https://api.example.test/v1/chat/completions" || result.Method != http.MethodPost || result.Authorization != "Bearer test-key" {
+		t.Fatalf("custom fetch request = %+v", result)
+	}
+}

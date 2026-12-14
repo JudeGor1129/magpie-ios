@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "2.0.6"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "2.0.7"
+    CURRENT_PROJECT_VERSION: "7"
     MAGPIE_BUNDLE_ID: com.magpie.client
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 configs:
@@ -39,12 +39,15 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(MAGPIE_BUNDLE_ID)
         INFOPLIST_FILE: Native/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: MagpieApp/MagpieApp.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Native/Magpie-Bridging-Header.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         OTHER_LDFLAGS: $(inherited) -lresolv
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks
     dependencies:
+      - target: MagpieShare
+        embed: true
       - framework: build/core/MagpieCore.xcframework
         embed: false
       - sdk: BackgroundTasks.framework
@@ -60,6 +63,23 @@ targets:
       - sdk: CoreLocation.framework
       - sdk: AuthenticationServices.framework
       - sdk: SafariServices.framework
+  MagpieShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MagpieShare
+        excludes:
+          - Info.plist
+          - MagpieShare.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MAGPIE_BUNDLE_ID).share
+        PRODUCT_NAME: MagpieShare
+        INFOPLIST_FILE: MagpieShare/Info.plist
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: MagpieShare/MagpieShare.entitlements
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
   MagpieTests:
     type: bundle.unit-test
     platform: iOS
@@ -90,6 +110,7 @@ schemes:
     build:
       targets:
         Magpie: all
+        MagpieShare: all
     test:
       config: Debug
       targets:

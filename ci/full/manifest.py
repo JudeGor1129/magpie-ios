@@ -41,6 +41,13 @@ def main() -> None:
       raise SystemExit('Built bundle identifier does not match MAGPIE_BUNDLE_ID')
     if not app.get('CFBundleIcons') and not app.get('CFBundleIconName'):
       raise SystemExit('Missing compiled application icon metadata')
+    if 'public.zip-archive' not in json.dumps(app.get('CFBundleDocumentTypes', [])):
+      raise SystemExit('Missing document registration for plugin archives')
+    extension_root: str = app_root + 'PlugIns/MagpieShare.appex/'
+    extension: dict[str, Any] = plistlib.loads(archive.read(extension_root + 'Info.plist'))
+    extension_executable: str = extension_root + extension['CFBundleExecutable']
+    if extension.get('CFBundleIdentifier') != requested_bundle + '.share' or extension_executable not in names:
+      raise SystemExit('Missing embedded Magpie Share extension')
   revision: str = Path('UPSTREAM_SHA').read_text().strip()
   source_commit: str = command('git', 'rev-parse', 'HEAD')
   if not all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (revision, source_commit)):
@@ -63,6 +70,7 @@ def main() -> None:
   manifest: dict[str, Any] = {
     'schema': 1,
     'app': 'Magpie',
+    'share_extension': {'bundle_id': extension['CFBundleIdentifier'], 'embedded': True},
     'bundle_id': app['CFBundleIdentifier'],
     'version': app.get('CFBundleShortVersionString'),
     'build': app.get('CFBundleVersion'),

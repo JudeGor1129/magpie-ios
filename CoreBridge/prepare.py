@@ -90,38 +90,8 @@ def prepare(source: Path | None) -> None:
   condition: str
   for path, condition in (excluded | fallbacks).items():
     retag(path, condition)
-  replace("internal/gui/plugins.go", '''\t\tswitch r.PathValue("op") {
-\t\tcase "add":
-\t\t\t_, err = addPlugin(ctx, in.Spec)
-\t\tcase "remove":
-\t\t\terr = removePlugin(ctx, in.Spec)
-\t\tcase "update":
-\t\t\terr = updatePlugins(ctx)
-\t\tcase "upgrade":
-\t\t\terr = upgradePlugin(ctx, plugin.Name(in.Spec))
-''', '''\t\tswitch r.PathValue("op") {
-\t\tcase "add":
-\t\t\tfail(rw, errors.New("iOS 本机不支持依赖 Bun 的插件安装，请改用远程 Magpie 实例"))
-\t\t\treturn
-\t\tcase "remove":
-\t\t\tif !plugin.IsPath(in.Spec) {
-\t\t\t\tfail(rw, errors.New("iOS 本机只允许移除已导入的本地插件；其他插件请在远程实例管理"))
-\t\t\t\treturn
-\t\t\t}
-\t\t\terr = removePlugin(ctx, in.Spec)
-\t\tcase "update", "upgrade":
-\t\t\tfail(rw, errors.New("iOS 本机不支持依赖 Bun 的插件更新，请改用远程 Magpie 实例"))
-\t\t\treturn
-''')
-  replace("internal/gui/plugins.go", '''\t\tcase "autoupdate":
-\t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
-''', '''\t\tcase "autoupdate":
-\t\t\tif in.Value != "off" {
-\t\t\t\tfail(rw, errors.New("iOS 本机不支持依赖 Bun 的插件自动更新，请改用远程 Magpie 实例"))
-\t\t\t\treturn
-\t\t\t}
-\t\t\terr = plugin.SetAutoUpdate(in.Spec, in.Value)
-''')
+  replace("internal/gateway/busy.go", '\t\ts.inFlight.Add(1)\n\t\tr, done := s.active.add(r)', '\t\ts.inFlight.Add(1)\n\t\tr, done := s.active.add(r)\n\t\tIOSWorkChanged()')
+  replace("internal/gateway/busy.go", '\t\t\t\ts.armRelease(s.idle.restFor())\n\t\t\t}', '\t\t\t\ts.armRelease(s.idle.restFor())\n\t\t\t}\n\t\t\tIOSWorkChanged()')
   write("internal/gateway/ios_mobile.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway.go").read_text())
   write("internal/gateway/ios_gateway_batch.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch.go").read_text())
   write("internal/gateway/ios_gateway_batch_test.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch_test.go").read_text())

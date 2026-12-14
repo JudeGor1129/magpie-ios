@@ -2,6 +2,7 @@ package main
 
 /*
 #include <stddef.h>
+void MagpieNotifyGatewayWork(void);
 #include <stdlib.h>
 static size_t magpie_bounded_strlen(const char *s, size_t max) {
   size_t n = 0;
@@ -32,6 +33,7 @@ import (
 	"unsafe"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/middleware"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/pluginrt"
@@ -39,10 +41,14 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+func init() {
+	gateway.IOSWorkChanged = func() { C.MagpieNotifyGatewayWork() }
+}
+
 const iosPluginMaxBytes = 1 << 20
 const iosPluginMaxNameBytes = 128
 
-var errIOSPluginUnsupported = errors.New("本机仅支持独立中间件、Bun 请求钩子和 OpenCode 工具脚本")
+var errIOSPluginUnsupported = errors.New("本机仅支持可打包的 JavaScript Provider、OpenCode 工具和中间件插件")
 
 type iosPluginImport struct {
 	URL     string `json:"url,omitempty"`
@@ -200,6 +206,7 @@ const iosPluginBundleEntry = "bundle.js"
 const iosPluginBundleOriginalManifest = "package.source.json"
 
 type iosPluginBundle struct {
+	market       bool
 	files        map[string][]byte
 	directories  []string
 	manifest     map[string]json.RawMessage
@@ -356,15 +363,29 @@ func resolveIOSPackageEntry(manifest map[string]json.RawMessage, files map[strin
 			return resolve(target)
 		}
 	}
-	if target := iosPackageString(manifest["main"]); target != "" {
-		return resolve(target)
-	}
 	if raw, exists := exports["."]; exists {
 		if target := iosPackageExportTarget(raw); target != "" {
 			return resolve(target)
 		}
 	}
 	if target := strings.TrimSpace(exportString); target != "" {
+		return resolve(target)
+	}
+	if target := iosPackageString(manifest["main"]); target != "" {
+		return resolve(target)
+	}
+	var metadata struct {
+		Middleware string `json:"middleware"`
+		Gateway    string `json:"gateway"`
+	}
+	if raw := manifest["magpie"]; len(raw) != 0 {
+		_ = json.Unmarshal(raw, &metadata)
+	}
+	target := strings.TrimSpace(metadata.Middleware)
+	if target == "" {
+		target = strings.TrimSpace(metadata.Gateway)
+	}
+	if target != "" {
 		return resolve(target)
 	}
 	for _, entry := range []string{"index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs"} {
@@ -591,11 +612,25 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		}
 	}
 	outputName := iosPluginBundleEntry
-	for name := range bundle.files {
-		if strings.EqualFold(strings.SplitN(name, "/", 2)[0], outputName) {
-			outputName = "magpie.generated.cjs"
+	for suffix := 0; ; suffix++ {
+		collision := false
+		for name := range bundle.files {
+			if strings.EqualFold(strings.SplitN(name, "/", 2)[0], outputName) {
+				collision = true
+				break
+			}
+		}
+		if !collision {
 			break
 		}
+		if suffix == 0 {
+			outputName = "magpie.generated.cjs"
+		} else {
+			outputName = fmt.Sprintf("magpie.generated-%d.cjs", suffix)
+		}
+	}
+	if _, only := plugin.IOSMiddlewareEntry(bundle.manifest, bundle.files); only {
+		return middleware.ValidateMobile(filepath.Join(staging, filepath.FromSlash(bundle.entry)))
 	}
 	stagingRoot, err := filepath.Abs(staging)
 	if err != nil {
@@ -611,7 +646,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			if !filepath.IsAbs(modulePath) {
 				modulePath = filepath.Join(stagingRoot, modulePath)
 			}
-			modulePath, err = filepath.Abs(modulePath)
+			modulePath, err := filepath.Abs(modulePath)
 			if err != nil {
 				return api.OnLoadResult{}, errors.New("插件模块路径无效")
 			}
@@ -657,7 +692,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		Format:        api.FormatCommonJS,
 		Platform:      api.PlatformNeutral,
 		Target:        api.ES2020,
-		External:      []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto"},
+		External:      []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"},
 	})
 	if len(result.Errors) != 0 {
 		return fmt.Errorf("无法打包插件依赖：%s", strings.TrimSpace(result.Errors[0].Text))
@@ -691,7 +726,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		return err
 	}
 	metadata["type"] = moduleType
-	exports, err := json.Marshal(map[string]string{"./server": "./" + outputName})
+	exports, err := json.Marshal(map[string]string{"./server": "./" + outputName, ".": "./" + outputName})
 	if err != nil {
 		return err
 	}
@@ -764,6 +799,49 @@ func writeIOSPluginBundle(archive []byte) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	archiveHash := sha256.New()
+	_, _ = archiveHash.Write([]byte("magpie-ios-plugin-bundle\x00"))
+	_, _ = archiveHash.Write(archive)
+	return storeIOSPluginBundle(bundle, hex.EncodeToString(archiveHash.Sum(nil)))
+}
+
+func writeIOSMarketplacePluginBundle(source plugin.IOSPackageBundle) (string, error) {
+	if source.Name == "" || source.Version == "" || source.Entry == "" || len(source.Files) == 0 {
+		return "", errors.New("npm plugin bundle metadata is incomplete")
+	}
+	manifestName := iosPackageString(source.Manifest["name"])
+	manifestVersion := iosPackageString(source.Manifest["version"])
+	if manifestName != source.Name || manifestVersion != source.Version || string(source.Files["package.json"]) != string(source.ManifestData) {
+		return "", errors.New("npm plugin bundle identity does not match its manifest")
+	}
+	if len(source.Files) > 2048 {
+		return "", errors.New("npm plugin bundle contains too many files")
+	}
+	var expanded int64
+	for name, data := range source.Files {
+		safe, err := safeIOSArchivePath(name, false)
+		if err != nil || safe != name {
+			return "", errors.New("npm plugin bundle contains an unsafe path")
+		}
+		expanded += int64(len(data))
+		if expanded > 30<<20 {
+			return "", errors.New("npm plugin bundle exceeds 30 MiB expanded")
+		}
+	}
+	bundle := iosPluginBundle{market: true, files: source.Files, manifest: source.Manifest, manifestData: source.ManifestData, entry: source.Entry, name: source.Name}
+	returnRoot, _, err := storeIOSPluginBundle(bundle, plugin.IOSNPMBundleDigest(source))
+	return returnRoot, err
+}
+
+func storeIOSPluginBundle(bundle iosPluginBundle, digest string) (string, string, error) {
+	if len(digest) != 64 {
+		return "", "", errors.New("plugin bundle digest is invalid")
+	}
+	for _, c := range digest {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return "", "", errors.New("plugin bundle digest is invalid")
+		}
+	}
 	root := settings.Dir()
 	if root == "" || !filepath.IsAbs(root) {
 		return "", "", errors.New("无法确定本机插件存储目录")
@@ -781,17 +859,24 @@ func writeIOSPluginBundle(archive []byte) (string, string, error) {
 		return "", "", fmt.Errorf("无法创建本机插件验证目录：%w", err)
 	}
 	defer os.RemoveAll(staging)
-	if err := buildIOSPluginBundle(staging, bundle); err != nil {
+	var buildErr error
+	if bundle.market {
+		output := "magpie.generated.cjs"
+		if _, only := plugin.IOSMiddlewareEntry(bundle.manifest, bundle.files); only {
+			output = "magpie.generated.mjs"
+		}
+		buildErr = plugin.BuildIOSPluginBundle(staging, plugin.IOSPackageBundle{Name: bundle.name, Version: iosPackageString(bundle.manifest["version"]), Files: bundle.files, Entry: bundle.entry, Manifest: bundle.manifest, ManifestData: bundle.manifestData}, output)
+	} else {
+		buildErr = buildIOSPluginBundle(staging, bundle)
+	}
+	if err := buildErr; err != nil {
 		return "", "", err
 	}
 	expectedFingerprint, err := iosPluginBundleFingerprint(staging)
 	if err != nil {
 		return "", "", fmt.Errorf("无法验证打包结果：%w", err)
 	}
-	archiveHash := sha256.New()
-	_, _ = archiveHash.Write([]byte("magpie-ios-plugin-bundle\x00"))
-	_, _ = archiveHash.Write(archive)
-	directory := filepath.Join(pluginRoot, "bundle-"+hex.EncodeToString(archiveHash.Sum(nil)))
+	directory := filepath.Join(pluginRoot, "bundle-"+digest)
 	if existing, statErr := os.Lstat(directory); statErr == nil {
 		if !existing.IsDir() || existing.Mode()&os.ModeSymlink != 0 {
 			return "", "", errors.New("内容地址插件目录无效")
@@ -817,6 +902,46 @@ func writeIOSPluginBundle(archive []byte) (string, string, error) {
 		return "", "", fmt.Errorf("无法确定本机插件包路径：%w", err)
 	}
 	return absolute, bundle.name, nil
+}
+
+func installIOSMarketplacePlugin(ctx context.Context, spec string) (string, string, error) {
+	var bundle plugin.IOSPackageBundle
+	var err error
+	if plugin.IsGit(spec) {
+		bundle, err = plugin.DownloadIOSGitPackage(ctx, spec)
+	} else {
+		bundle, err = plugin.DownloadIOSPackage(ctx, spec)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if bundle.Name == "" || !plugin.IsGit(spec) && bundle.Name != plugin.Name(spec) {
+		return "", "", errors.New("marketplace archive identity does not match the requested spec")
+	}
+	manifest, err := decodeIOSPackageManifest(bundle.ManifestData)
+	if err != nil {
+		return "", "", err
+	}
+	bundle.Manifest = manifest
+	entry, err := resolveIOSPackageEntry(manifest, bundle.Files)
+	if err != nil {
+		return "", "", err
+	}
+	bundle.Entry = entry
+	root, err := writeIOSMarketplacePluginBundle(bundle)
+	if err != nil {
+		return "", "", err
+	}
+	if file, middlewareOnly := plugin.Middleware(root); middlewareOnly {
+		if err := middleware.ValidateMobile(file); err != nil {
+			return "", "", fmt.Errorf("无法加载中间件：%w", err)
+		}
+	} else {
+		if err := plugin.ValidateIOSPluginBundle(ctx, root); err != nil {
+			return "", "", err
+		}
+	}
+	return root, bundle.Commit, nil
 }
 
 func iosStandaloneArchive(source []byte) ([]byte, error) {

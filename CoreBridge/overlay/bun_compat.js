@@ -22,24 +22,27 @@ class MobileHeaders {
   [Symbol.iterator]() { return this.entries() }
 }
 class MobileResponse {
-  constructor(value = {}) {
+  constructor(value = {}, init = {}) {
+    if (value == null || typeof value === 'string' || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) value = {...init, body:value == null ? '' : value}
     this.status = Number(value.status || 200)
     this.statusText = String(value.statusText || '')
     this.url = String(value.url || '')
     this.headers = new MobileHeaders(value.headers)
-    this._text = String(value.body || '')
+    this._bytes = value.bodyBase64 ? Uint8Array.from(mobileIO('base64Decode', value.bodyBase64, 'base64').match(/../g) || [], byte => parseInt(byte, 16)) : null
+    this._text = typeof value.body === 'string' ? value.body : value.body == null ? '' : String(value.body)
     this.bodyUsed = false
   }
   get ok() { return this.status >= 200 && this.status < 300 }
-  async text() { this.bodyUsed = true; return this._text }
+  async text() { this.bodyUsed = true; return this._bytes ? new TextDecoder().decode(this._bytes) : this._text }
   async json() { return JSON.parse(await this.text()) }
   async arrayBuffer() {
     this.bodyUsed = true
-    const out = new Uint8Array(this._text.length)
-    for (let i = 0; i < this._text.length; i++) out[i] = this._text.charCodeAt(i) & 255
-    return out.buffer
+    const bytes = this._bytes || mobileUtf8(this._text)
+    return bytes.slice().buffer
   }
-  clone() { return new MobileResponse({status:this.status,statusText:this.statusText,url:this.url,headers:this.headers,body:this._text}) }
+  clone() {
+    return new MobileResponse({status:this.status,statusText:this.statusText,url:this.url,headers:this.headers,body:this._text,bodyBase64:this._bytes ? mobileIO('base64Encode',mobileHex(this._bytes),'base64') : ''})
+  }
 }
 class MobileAbortController {
   constructor() {
@@ -55,11 +58,21 @@ globalThis.Response = Response
 globalThis.AbortController = globalThis.AbortController || MobileAbortController
 globalThis.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : String(input?.url || input)
-  const body = init.body == null ? '' : typeof init.body === 'string' ? init.body : String(init.body)
-  const request = {method:String(init.method || 'GET'), headers:mobileHeaderEntries(init.headers), body, proxy:mobileFetchProxy}
+  const method = String(init.method || input?.method || 'GET')
+  const headers = mobileHeaderEntries(input?.headers)
+  Object.assign(headers, mobileHeaderEntries(init.headers))
+  const value = init.body == null ? null : init.body
+  let body = '', bodyBase64 = ''
+  if (typeof value === 'string') body = value
+  else if (typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams) body = value.toString()
+  else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    bodyBase64 = mobileIO('base64Encode', mobileHex(bytes), 'base64')
+  } else if (value != null) body = String(value)
+  const request = {method, headers, body, bodyBase64, proxy:mobileFetchProxy}
   const raw = await mobileIO('fetch', url, JSON.stringify(request))
   if (raw?.error) throw new Error(raw.error)
-  return new MobileResponse({...raw, url})
+  return new MobileResponse({...raw, url:raw?.url || url})
 }
 const module = { exports: {} }
 const schema = (type, more = {}) => {
@@ -95,7 +108,117 @@ const Bun = Object.freeze({
   }),
   write: async (path, text) => mobileIO('write', String(path), String(text))
 })
-const crypto = Object.freeze({randomUUID: () => mobileIO('uuid')})
+const mobileHex = value => Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('')
+const mobileUtf8 = value => {
+  const encoded = unescape(encodeURIComponent(String(value)))
+  return Uint8Array.from(encoded, char => char.charCodeAt(0))
+}
+class MobileBuffer extends Uint8Array {
+  static from(value, encoding = 'utf8') {
+    if (value instanceof MobileBuffer) return new MobileBuffer(value)
+    if (value instanceof ArrayBuffer) return new MobileBuffer(new Uint8Array(value))
+    if (ArrayBuffer.isView(value) || Array.isArray(value)) return new MobileBuffer(value)
+    const text = String(value)
+    if (encoding === 'hex') {
+      const bytes = []
+      for (let index = 0; index + 1 < text.length; index += 2) bytes.push(parseInt(text.slice(index, index + 2), 16))
+      return new MobileBuffer(bytes)
+    }
+    if (encoding === 'base64' || encoding === 'base64url') return MobileBuffer.from(mobileIO('base64Decode', text, encoding), 'hex')
+    return new MobileBuffer(mobileUtf8(text))
+  }
+  static alloc(size, fill = 0) { const out = new MobileBuffer(new Uint8Array(size)); out.fill(Number(fill) & 255); return out }
+  static concat(values, size) {
+    const bytes = values.flatMap(value => Array.from(value))
+    return new MobileBuffer(size === undefined ? bytes : bytes.slice(0, size))
+  }
+  static isBuffer(value) { return value instanceof MobileBuffer }
+  static byteLength(value) { return mobileUtf8(value).length }
+  toString(encoding = 'utf8') {
+    if (encoding === 'hex') return mobileHex(this)
+    if (encoding === 'base64' || encoding === 'base64url') return mobileIO('base64Encode', mobileHex(this), encoding)
+    return decodeURIComponent(escape(String.fromCharCode(...this)))
+  }
+  equals(value) { return value instanceof Uint8Array && this.length === value.length && this.every((byte, index) => byte === value[index]) }
+}
+const Buffer = MobileBuffer
+globalThis.Buffer = Buffer
+const mobileCryptoKeyIDs = new Set()
+const crypto = Object.freeze({
+  constants:Object.freeze({RSA_PKCS1_OAEP_PADDING:4,RSA_NO_PADDING:3}),
+  randomUUID: () => mobileIO('uuid'),
+  randomBytes(size, callback) {
+    const result = Buffer.from(mobileIO('randomHex', String(Number(size))), 'hex')
+    if (typeof callback === 'function') { callback(null, result); return }
+    return result
+  },
+  createHash(algorithm) {
+    const parts = []
+    return {
+      update(value, encoding) { parts.push(Buffer.isBuffer(value) ? value : Buffer.from(value, encoding)); return this },
+      digest(encoding) {
+        const hex = parts.map(mobileHex).join('')
+        const result = Buffer.from(mobileIO('hash', String(algorithm), 'hex:' + hex), 'hex')
+        return encoding ? result.toString(encoding) : result
+      }
+    }
+  },
+  generateKeyPairSync(algorithm, options = {}) {
+    if (algorithm !== 'rsa' || Number(options.modulusLength || 2048) !== 2048) throw new Error('iOS supports RSA-2048 plugin sign-in keys')
+    const pair = JSON.parse(mobileIO('rsaGenerate','2048'))
+    mobileCryptoKeyIDs.add(String(pair.id))
+    const publicKey = {export(settings = {}) {
+      if (settings.type !== 'pkcs1' || settings.format !== 'der') throw new Error('iOS supports PKCS1 DER public keys')
+      return Buffer.from(String(pair.public),'hex')
+    }}
+    return {privateKey:{__mobileRSAKeyID:String(pair.id)},publicKey}
+  },
+  privateDecrypt(options = {}, ciphertext) {
+    const key = options.key?.__mobileRSAKeyID
+    if (!key) throw new Error('iOS RSA private key is unavailable')
+    const padding = options.padding === 3 ? 'none' : options.padding === 4 ? 'oaep' : ''
+    const input = Buffer.isBuffer(ciphertext) ? ciphertext : Buffer.from(ciphertext)
+    return Buffer.from(mobileIO('rsaDecrypt',String(key),padding,String(options.oaepHash || 'sha1'),mobileHex(input)),'hex')
+  }
+})
+const mobileHttpServers = new Map()
+const http = Object.freeze({
+  STATUS_CODES:Object.freeze({100:'Continue',101:'Switching Protocols',200:'OK',201:'Created',202:'Accepted',204:'No Content',206:'Partial Content',301:'Moved Permanently',302:'Found',303:'See Other',304:'Not Modified',307:'Temporary Redirect',308:'Permanent Redirect',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',408:'Request Timeout',409:'Conflict',410:'Gone',413:'Payload Too Large',415:'Unsupported Media Type',418:"I'm a Teapot",422:'Unprocessable Entity',429:'Too Many Requests',500:'Internal Server Error',501:'Not Implemented',502:'Bad Gateway',503:'Service Unavailable',504:'Gateway Timeout'}),
+  createServer(handler) {
+    let id = '', port = 0, closed = false, errorHandler
+    const server = {
+      once(name, callback) { if (name === 'error') errorHandler = callback; return this },
+      on(name, callback) { if (name === 'error') errorHandler = callback; return this },
+      listen(...args) {
+        const requested = Number(args[0] || 0)
+        const host = typeof args[1] === 'string' ? args[1] : '127.0.0.1'
+        if (host !== '127.0.0.1' && host !== 'localhost') throw new Error('iOS callback server must bind to loopback')
+        try {
+          id = mobileIO('uuid')
+          const result = JSON.parse(mobileIO('httpListen', id, String(requested)))
+          port = Number(result.port)
+          mobileHttpServers.set(id,{handler,server})
+          const callback = args.find(value => typeof value === 'function')
+          if (callback) callback()
+        } catch (error) {
+          if (errorHandler) errorHandler(error)
+          else throw error
+        }
+        return this
+      },
+      address() { return id ? {address:'127.0.0.1',family:'IPv4',port} : null },
+      close(callback) {
+        if (!closed && id) mobileIO('httpClose',id)
+        closed = true
+        if (id) mobileHttpServers.delete(id)
+        if (callback) callback()
+        return this
+      },
+      closeAllConnections() { return this.close() }
+    }
+    return server
+  }
+})
 const console = Object.freeze({log(){}, warn(){}, info(){}, error(){}, debug(){}})
 const structuredClone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const require = name => {
@@ -103,6 +226,7 @@ const require = name => {
   if (name === '@opencode-ai/plugin') return {tool}
   if (name === '@opencode-ai/plugin/bun/node:crypto') return crypto
   if (name === 'node:crypto' || name === 'crypto') return crypto
+  if (name === 'node:http' || name === 'http') return http
   throw new Error('iPhone 暂不支持此依赖')
 }
 ;(function(module, exports, require) {
@@ -293,16 +417,192 @@ async function providerList(payload = {}) {
   }
   return rows
 }
+let providerLoadCache = null
 async function providerLoad(payload = {}) {
   mobileFetchProxy = String(payload.proxy || '')
   const provider = providerMetadata(payload.provider)
   if (!provider.auth.provider) throw new Error('provider auth hook is unavailable')
   let result = {}
   if (typeof provider.auth.loader === 'function') result = await provider.auth.loader(async () => payload.auth || {}, {id:provider.id, name:provider.name, npm:provider.npm, api:provider.api, website:provider.website}) || {}
+  providerLoadCache = {provider:provider.id, account:String(payload.authAccount || payload.account || ''), result}
   const apiKey = result.apiKey || (payload.auth?.type === 'api' ? payload.auth.key : '') || ''
   const headers = {}
   if (result.headers && typeof result.headers === 'object') for (const [key, value] of Object.entries(result.headers)) headers[key] = String(value)
   return {baseURL:String(result.baseURL || provider.api || ''), apiKey:String(apiKey), headers, fetch:typeof result.fetch === 'function'}
+}
+async function providerFetch(payload = {}) {
+  mobileFetchProxy = String(payload.proxy || '')
+  const provider = providerMetadata(payload.provider)
+  const account = String(payload.authAccount || payload.account || '')
+  let result = providerLoadCache?.provider === provider.id && providerLoadCache?.account === account ? providerLoadCache.result : null
+  providerLoadCache = null
+  if (!result && typeof provider.auth.loader === 'function') result = await provider.auth.loader(async () => payload.auth || {}, {id:provider.id, name:provider.name, npm:provider.npm, api:provider.api, website:provider.website}) || {}
+  if (typeof result?.fetch !== 'function') return {response:null}
+  const input = payload.fetchRequest || {}
+  const requestHeaders = new MobileHeaders(result.headers)
+  for (const [key, value] of Object.entries(input.headers || {})) requestHeaders.set(key, value)
+  const method = String(input.method || 'POST')
+  const init = {method, headers:requestHeaders, signal}
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (input.bodyBase64) init.body = Buffer.from(mobileIO('base64Decode', input.bodyBase64, 'base64'), 'hex')
+    else if (input.body) init.body = String(input.body)
+  }
+  const response = await result.fetch(String(input.url || result.baseURL || provider.api || ''), init)
+  if (!response || typeof response.status !== 'number' || !response.headers || typeof response.arrayBuffer !== 'function') throw new Error('provider loader fetch returned an invalid response')
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  const bodyBase64 = mobileIO('base64Encode', mobileHex(bytes), 'base64')
+  return {response:{status:response.status,statusText:String(response.statusText || ''),url:String(response.url || input.url || ''),headers:mobileHeaderEntries(response.headers),bodyBase64}}
+}
+const providerSessions = new Map()
+const providerApplies = (prompt, inputs) => {
+  if (prompt.when) {
+    const value = inputs[prompt.when.key]
+    if (value === undefined) return false
+    const equal = value === prompt.when.value
+    if (prompt.when.op === 'eq' ? !equal : equal) return false
+  }
+  return typeof prompt.condition !== 'function' || prompt.condition(inputs)
+}
+async function providerPrompt(payload = {}) {
+  const provider = providerMetadata(payload.provider)
+  const index = Number(payload.method || 0)
+  const method = provider.auth.methods?.[index]
+  if (!method) throw new Error('no sign-in method')
+  const inputs = payload.inputs || {}
+  if (typeof method.ask === 'function') return {prompt:(await method.ask(inputs)) || null}
+  for (const prompt of method.prompts || []) {
+    if (Object.prototype.hasOwnProperty.call(inputs, prompt.key) || !providerApplies(prompt, inputs)) continue
+    return {prompt:{type:prompt.type,key:prompt.key,message:prompt.message,messages:prompt.messages,placeholder:prompt.placeholder || '',options:prompt.type === 'select' ? (prompt.options || []).map(option => ({label:option.label,value:option.value,hint:option.hint || '',labels:option.labels,hints:option.hints})) : undefined}}
+  }
+  return {prompt:null}
+}
+function providerValidate(payload = {}) {
+  const provider = providerMetadata(payload.provider)
+  const method = provider.auth.methods?.[Number(payload.method || 0)]
+  const prompt = method?.prompts?.find(item => item.key === payload.key)
+  const result = typeof prompt?.validate === 'function' ? prompt.validate(String(payload.value || '')) : null
+  return {error:result ? String(result.message || result) : null}
+}
+function providerReleaseResources(servers, keys) {
+  for (const serverID of servers || []) {
+    const registered = mobileHttpServers.get(serverID)
+    if (registered) registered.server.close()
+  }
+  for (const keyID of keys || []) {
+    mobileIO('rsaForget',keyID)
+    mobileCryptoKeyIDs.delete(keyID)
+  }
+}
+function providerPruneSessions() {
+  const now = Date.now()
+  for (const [id, session] of providerSessions) {
+    if (now - session.created > 600000) {
+      providerSessions.delete(id)
+      providerReleaseResources(session.servers,session.cryptoKeys)
+    }
+  }
+  if (providerSessions.size >= 16) throw new Error('too many pending sign-ins')
+}
+async function providerAuthorize(payload = {}) {
+  providerPruneSessions()
+  mobileFetchProxy = String(payload.proxy || '')
+  const provider = providerMetadata(payload.provider)
+  const index = Number(payload.method || 0)
+  const method = provider.auth.methods?.[index]
+  if (!method || method.type !== 'oauth' || typeof method.authorize !== 'function') throw new Error('not an oauth method')
+  const inputs = method.prompts?.length ? payload.inputs || {} : undefined
+  const previousServers = new Set(mobileHttpServers.keys())
+  const previousKeys = new Set(mobileCryptoKeyIDs)
+  const releaseNewResources = () => providerReleaseResources(
+    [...mobileHttpServers.keys()].filter(id => !previousServers.has(id)),
+    [...mobileCryptoKeyIDs].filter(id => !previousKeys.has(id))
+  )
+  let result
+  try {
+    result = await method.authorize(inputs, {signal})
+  } catch (error) {
+    releaseNewResources()
+    throw error
+  }
+  const cryptoKeys = [...mobileCryptoKeyIDs].filter(id => !previousKeys.has(id))
+  const servers = [...mobileHttpServers.keys()].filter(id => !previousServers.has(id))
+  if (result?.type === 'failed') {
+    releaseNewResources()
+    return {ok:false,error:String(result.error?.message || result.error || '')}
+  }
+  if (!result || typeof result.callback !== 'function') {
+    releaseNewResources()
+    return {ok:false,error:`${provider.id}'s sign-in gave nothing to finish it with`}
+  }
+  const session = mobileIO('uuid')
+  providerSessions.set(session,{provider:provider.id,index,authorization:result,servers,cryptoKeys,created:Date.now()})
+  return {ok:true,session,url:String(result.url || ''),instructions:String(result.instructions || ''),method:result.method === 'code' ? 'code' : 'auto',opened:result.opened === true}
+}
+async function providerDispatchHTTP(serverID, raw) {
+  const registered = mobileHttpServers.get(serverID)
+  if (!registered) return
+  const event = JSON.parse(raw)
+  const request = {
+    url:String(event.url || '/'), method:String(event.method || 'GET'), headers:event.headers || {},
+    on(name, callback) {
+      if (name === 'data' && event.body) callback(Buffer.from(String(event.body)))
+      if (name === 'end') callback()
+      return this
+    },
+    setEncoding() { return this }
+  }
+  let status = 200, headers = {}, body = '', ended = false
+  const response = {
+    statusCode:200,
+    setHeader(name,value) { headers[String(name)] = String(value); return this },
+    writeHead(code, values = {}) { status = Number(code); this.statusCode = status; headers = {...headers,...values}; return this },
+    write(value) { body += Buffer.isBuffer(value) ? value.toString() : String(value); return true },
+    end(value = '') {
+      if (ended) return this
+      if (value != null) body += Buffer.isBuffer(value) ? value.toString() : String(value)
+      status = Number(this.statusCode) || status || 200
+      ended = true
+      mobileIO('httpRespond',serverID,String(event.id),String(status),JSON.stringify(headers),body)
+      return this
+    }
+  }
+  try {
+    await registered.handler(request,response)
+  } catch (error) {
+    if (!ended) { status = 500; body = String(error?.message || error); response.end() }
+  }
+  if (!ended) response.end()
+}
+async function providerCallback(payload = {}) {
+  mobileFetchProxy = String(payload.proxy || '')
+  const id = String(payload.session || '')
+  const session = providerSessions.get(id)
+  if (!session) throw new Error('no such sign-in')
+  providerSessions.delete(id)
+  const code = session.authorization.method === 'code' ? String(payload.code || '') : undefined
+  const callback = Promise.resolve().then(() => session.authorization.callback(code,{signal}))
+  let settled = false
+  callback.then(() => { settled = true }, () => { settled = true })
+  try {
+    while (!settled) {
+      for (const serverID of session.servers) {
+        const raw = mobileIO('httpPoll',serverID)
+        if (raw) await providerDispatchHTTP(serverID,raw)
+      }
+      if (!settled) await new Promise(resolve => setTimeout(resolve,25))
+    }
+    const result = await callback
+    return result && typeof result === 'object' ? result : {type:'failed',error:'sign-in returned no result'}
+  } finally {
+    providerReleaseResources(session.servers,session.cryptoKeys)
+  }
+}
+function providerSelectedAnswers(method, inputs, metadata) {
+  const result = {...(metadata || {})}
+  for (const [key, value] of Object.entries(inputs || {})) {
+    if (method.prompts?.some(prompt => prompt?.key === key && prompt.type === 'select')) result[key] = value
+  }
+  return result
 }
 async function providerAPIKey(payload = {}) {
   mobileFetchProxy = String(payload.proxy || '')
@@ -310,10 +610,10 @@ async function providerAPIKey(payload = {}) {
   const index = Number(payload.method || 0)
   const method = provider.auth.methods?.[index]
   if (!method || method.type !== 'api') throw new Error('not an API key method')
-  if (typeof method.authorize !== 'function') return {type:'success',key:String(payload.key || '')}
+  if (typeof method.authorize !== 'function') return {type:'success',key:String(payload.key || ''),metadata:providerSelectedAnswers(method,payload.inputs)}
   const result = await method.authorize(payload.inputs || {}, {signal})
   if (!result || typeof result !== 'object') return {type:'failed',error:'API key authorization returned no result'}
-  return result
+  return {...result,metadata:providerSelectedAnswers(method,payload.inputs,result.metadata)}
 }
 async function providerInfo(payload = {}) {
   const provider = providerMetadata(payload.provider)
@@ -330,7 +630,12 @@ export async function mobile(op, payload = {}) {
   if (op === 'providerInfo') return providerInfo(payload)
   if (op === 'providerList') return providerList(payload)
   if (op === 'providerLoad') return providerLoad(payload)
+  if (op === 'providerFetch') return providerFetch(payload)
   if (op === 'providerAPIKey') return providerAPIKey(payload)
+  if (op === 'providerPrompt') return providerPrompt(payload)
+  if (op === 'providerValidate') return providerValidate(payload)
+  if (op === 'providerAuthorize') return providerAuthorize(payload)
+  if (op === 'providerCallback') return providerCallback(payload)
   if (op === 'describe') return ['onRequest','onResponse','onSignIn'].filter(name => typeof hook(name) === 'function')
   if (op === 'list') return tools(payload.options)
   if (op === 'tool') {
