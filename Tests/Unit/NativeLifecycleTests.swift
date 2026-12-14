@@ -8,8 +8,15 @@ final class NativeLifecycleTests: XCTestCase {
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
 
+    prefs.set(false, forKey: "magpie.background.gateway")
+    prefs.set(false, forKey: "backgroundGraceEnabled")
+    prefs.set(false, forKey: "keepScreenAwakeForLocalService")
+
     let continuation: NativeGatewayContinuation = NativeGatewayContinuation(defaults: prefs)
     XCTAssertTrue(continuation.automatic)
+    XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
+    XCTAssertTrue(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
     continuation.setAutomatic(false)
     XCTAssertFalse(continuation.automatic)
     XCTAssertEqual(continuation.status, "自动锁屏处理已暂停。")

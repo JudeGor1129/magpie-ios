@@ -193,7 +193,7 @@ final class NativeHostModel: ObservableObject {
     isUITest = testing
     NativeBackgroundSupport.migrateDefaults(.standard)
     backgroundGraceEnabled = !testing && (UserDefaults.standard.object(forKey: "backgroundGraceEnabled") as? Bool ?? true)
-    keepScreenAwakeForLocalService = !testing && (UserDefaults.standard.object(forKey: "keepScreenAwakeForLocalService") as? Bool ?? false)
+    keepScreenAwakeForLocalService = !testing && (UserDefaults.standard.object(forKey: "keepScreenAwakeForLocalService") as? Bool ?? true)
     let fileManager: FileManager = FileManager.default
     let baseURL: URL
     if testing {

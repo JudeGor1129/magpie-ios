@@ -23,12 +23,22 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
 
   static func migrateDefaults(_ defaults: UserDefaults) {
     let migrationKey: String = "magpie.background.defaultsMigrated"
-    guard !defaults.bool(forKey: migrationKey) else { return }
-    for key in ["magpie.background.audio", "magpie.background.location", "backgroundGraceEnabled"] {
-      let stored: Any? = defaults.object(forKey: key)
-      if stored == nil || (stored as? Bool) == false { defaults.set(true, forKey: key) }
+    if !defaults.bool(forKey: migrationKey) {
+      for key in ["magpie.background.audio", "magpie.background.location", "backgroundGraceEnabled"] {
+        let stored: Any? = defaults.object(forKey: key)
+        if stored == nil || (stored as? Bool) == false { defaults.set(true, forKey: key) }
+      }
+      defaults.set(true, forKey: migrationKey)
     }
-    defaults.set(true, forKey: migrationKey)
+    let lockScreenMigrationKey: String = "magpie.background.lockScreenAutoEnabledMigrated"
+    if !defaults.bool(forKey: lockScreenMigrationKey) {
+      defaults.set(true, forKey: "magpie.background.audio")
+      defaults.set(true, forKey: "magpie.background.location")
+      defaults.set(true, forKey: "backgroundGraceEnabled")
+      defaults.set(true, forKey: "magpie.background.gateway")
+      defaults.set(true, forKey: "keepScreenAwakeForLocalService")
+      defaults.set(true, forKey: lockScreenMigrationKey)
+    }
   }
 
   init(defaults: UserDefaults = .standard, isApplicationActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }, makeLocationManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {

@@ -603,7 +603,11 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 	}
 	localFiles := api.Plugin{Name: "ios-package-files", Setup: func(build api.PluginBuild) {
 		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-			modulePath, err := filepath.Abs(args.Path)
+			modulePath := args.Path
+			if !filepath.IsAbs(modulePath) {
+				modulePath = filepath.Join(stagingRoot, modulePath)
+			}
+			modulePath, err = filepath.Abs(modulePath)
 			if err != nil {
 				return api.OnLoadResult{}, errors.New("插件模块路径无效")
 			}
@@ -629,7 +633,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			case ".css":
 				loader = api.LoaderCSS
 			}
-			return api.OnLoadResult{Contents: &source, Loader: loader}, nil
+			return api.OnLoadResult{Contents: &source, Loader: loader, ResolveDir: filepath.Dir(modulePath)}, nil
 		})
 	}}
 	result := api.Build(api.BuildOptions{

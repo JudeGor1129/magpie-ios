@@ -35,6 +35,7 @@ final class NativeGatewayContinuation: ObservableObject {
   private let defaults: UserDefaults
 
   init(defaults: UserDefaults = .standard) {
+    NativeBackgroundSupport.migrateDefaults(defaults)
     self.defaults = defaults
     automatic = defaults.object(forKey: "magpie.background.gateway") as? Bool ?? true
   }
@@ -136,7 +137,7 @@ final class NativeGatewayContinuation: ObservableObject {
       }
     }
     guard registered else {
-      finish(success: false, message: "系统未注册该任务，请保持 App 在前台。", blockRetry: true)
+      finish(success: false, message: "iOS 未注册后台任务 \(name)，请检查 Info.plist 任务标识符。", blockRetry: true)
       return
     }
     let request: BGContinuedProcessingTaskRequest = BGContinuedProcessingTaskRequest(identifier: name, title: "Magpie 正在处理模型请求", subtitle: "待完成 \(snapshot.total) 个请求")
@@ -144,7 +145,7 @@ final class NativeGatewayContinuation: ObservableObject {
     do {
       try scheduler.submit(request)
     } catch {
-      finish(success: false, message: "系统暂未批准后台处理，保持前台可继续。", blockRetry: true)
+      finish(success: false, message: "iOS 暂时未接收后台处理：\(error.localizedDescription)。保持 App 在前台重试。", blockRetry: true)
       return
     }
     monitor = Task { @MainActor [weak self] in

@@ -25,12 +25,22 @@ final class NativeBackgroundSupportTests: XCTestCase {
     prefs.set(false, forKey: "magpie.background.audio")
     prefs.set(false, forKey: "magpie.background.location")
     prefs.set(false, forKey: "backgroundGraceEnabled")
+    prefs.set(false, forKey: "magpie.background.gateway")
+    prefs.set(false, forKey: "keepScreenAwakeForLocalService")
+    prefs.set(true, forKey: "magpie.background.defaultsMigrated")
 
     let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs)
     XCTAssertTrue(support.audio)
     XCTAssertTrue(support.location)
     XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
+    XCTAssertTrue(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.gateway"))
     XCTAssertTrue(prefs.bool(forKey: "magpie.background.defaultsMigrated"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
+
+    prefs.set(false, forKey: "keepScreenAwakeForLocalService")
+    NativeBackgroundSupport.migrateDefaults(prefs)
+    XCTAssertFalse(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
 
     support.setAudio(false)
     support.setLocation(false)
@@ -49,6 +59,19 @@ final class NativeBackgroundSupportTests: XCTestCase {
     XCTAssertFalse(restored.location)
     XCTAssertFalse(prefs.bool(forKey: "magpie.background.audio"))
     XCTAssertFalse(prefs.bool(forKey: "magpie.background.location"))
+  }
+
+  @MainActor
+  func testKeepScreenAwakeDefaultsOnForNewInstall() throws {
+    let name: String = "magpie.test.\(UUID().uuidString)"
+    let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { prefs.removePersistentDomain(forName: name) }
+
+    NativeBackgroundSupport.migrateDefaults(prefs)
+    XCTAssertTrue(prefs.bool(forKey: "keepScreenAwakeForLocalService"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.lockScreenAutoEnabledMigrated"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.gateway"))
+    XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
   }
 
   @MainActor
