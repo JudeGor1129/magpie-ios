@@ -597,13 +597,39 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			break
 		}
 	}
+	stagingRoot, err := filepath.Abs(staging)
+	if err != nil {
+		return err
+	}
 	localFiles := api.Plugin{Name: "ios-package-files", Setup: func(build api.PluginBuild) {
 		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-			rel, err := filepath.Rel(staging, args.Path)
-			if _, ok := bundle.files[filepath.ToSlash(rel)]; err != nil || !ok {
+			modulePath, err := filepath.Abs(args.Path)
+			if err != nil {
+				return api.OnLoadResult{}, errors.New("插件模块路径无效")
+			}
+			relative, err := filepath.Rel(stagingRoot, modulePath)
+			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
 				return api.OnLoadResult{}, errors.New("插件引用了压缩包外的依赖")
 			}
-			return api.OnLoadResult{}, nil
+			contents, ok := bundle.files[filepath.ToSlash(relative)]
+			if !ok {
+				return api.OnLoadResult{}, errors.New("插件引用了压缩包外的依赖")
+			}
+			source := string(contents)
+			loader := api.LoaderJS
+			switch strings.ToLower(filepath.Ext(relative)) {
+			case ".ts":
+				loader = api.LoaderTS
+			case ".tsx":
+				loader = api.LoaderTSX
+			case ".jsx":
+				loader = api.LoaderJSX
+			case ".json":
+				loader = api.LoaderJSON
+			case ".css":
+				loader = api.LoaderCSS
+			}
+			return api.OnLoadResult{Contents: &source, Loader: loader}, nil
 		})
 	}}
 	result := api.Build(api.BuildOptions{
@@ -620,7 +646,10 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		Target:        api.ES2020,
 		External:      []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto"},
 	})
-	if len(result.Errors) != 0 || len(result.OutputFiles) != 1 {
+	if len(result.Errors) != 0 {
+		return fmt.Errorf("无法打包插件依赖：%s", strings.TrimSpace(result.Errors[0].Text))
+	}
+	if len(result.OutputFiles) != 1 {
 		return errors.New("无法打包插件依赖；请检查入口和 ZIP 内的依赖闭包")
 	}
 	output := result.OutputFiles[0].Contents
@@ -790,7 +819,9 @@ func iosStandaloneArchive(source []byte) ([]byte, error) {
 		}
 		content := source
 		if name == "package.json" {
-			content = []byte(`{"main":"./bundle.js","name":"local-bundle"}`)
+			digest := sha256.Sum256(source)
+			packageName := "local-bundle-" + hex.EncodeToString(digest[:6])
+			content = []byte(`{"main":"./bundle.js","name":"` + packageName + `"}`)
 		}
 		if _, err := file.Write(content); err != nil {
 			return nil, err

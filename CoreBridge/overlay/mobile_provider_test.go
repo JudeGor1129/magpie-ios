@@ -70,11 +70,11 @@ func TestMobileProviderFactoryStaticModelsAPIKeyAndLoader(t *testing.T) {
 		Type string `json:"type"`
 		Key  string `json:"key"`
 	}
-	if err := vm.call(ctx, "providerAPIKey", map[string]any{"provider": "fixture", "method": 0, "key": "fixture-secret"}, &authResult); err != nil || authResult.Type != "success" || authResult.Key != "fixture-secret" {
+	if err := vm.call(ctx, "providerAPIKey", map[string]any{"provider": "fixture", "method": 0, "key": "magpie-fake-unit-key-2026"}, &authResult); err != nil || authResult.Type != "success" || authResult.Key != "magpie-fake-unit-key-2026" {
 		t.Fatalf("API key result = %+v, err=%v", authResult, err)
 	}
 	var options Options
-	if err := vm.call(ctx, "providerLoad", map[string]any{"provider": "fixture", "auth": map[string]any{"type": "api", "key": "fixture-secret"}}, &options); err != nil || options.APIKey != "fixture-secret" || options.BaseURL != "https://api.example.test/v1" {
+	if err := vm.call(ctx, "providerLoad", map[string]any{"provider": "fixture", "auth": map[string]any{"type": "api", "key": "magpie-fake-unit-key-2026"}}, &options); err != nil || options.APIKey != "magpie-fake-unit-key-2026" || options.BaseURL != "https://api.example.test/v1" {
 		t.Fatalf("loader options = %+v, err=%v", options, err)
 	}
 }
@@ -159,16 +159,16 @@ func TestMobileProviderCallAPIKeyLoadAndFetch(t *testing.T) {
 		OK      bool   `json:"ok"`
 		Account string `json:"account"`
 	}
-	if err := Call(ctx, "apiKey", map[string]any{"provider": "fixture", "method": 0, "key": "fixture-secret"}, &signedIn); err != nil || !signedIn.OK || signedIn.Account == "" {
-		t.Fatalf("API key result = %+v, err=%v", signedIn, err)
+	if err := Call(ctx, "apiKey", map[string]any{"provider": "fixture", "method": 0, "key": "magpie-fake-unit-key-2026"}, &signedIn); err != nil || !signedIn.OK || signedIn.Account == "" {
+		t.Fatalf("API key sign-in failed: account=%q err=%v", signedIn.Account, err)
 	}
 	var options Options
-	if err := Call(ctx, "load", map[string]any{"provider": "fixture", "account": signedIn.Account}, &options); err != nil || options.APIKey != "fixture-secret" || options.BaseURL != "https://api.example.test/v1" {
+	if err := Call(ctx, "load", map[string]any{"provider": "fixture", "account": signedIn.Account}, &options); err != nil || options.APIKey != "magpie-fake-unit-key-2026" || options.BaseURL != "https://api.example.test/v1" {
 		t.Fatalf("loader options = %+v, err=%v", options, err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer fixture-secret" {
-			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer magpie-fake-unit-key-2026" {
+			t.Error("authorization header was missing or incorrect")
 		}
 		_, _ = w.Write([]byte("streamed"))
 	}))
