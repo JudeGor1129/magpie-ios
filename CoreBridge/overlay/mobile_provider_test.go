@@ -120,6 +120,28 @@ func TestMobileProviderFetchRequestUsesGoHTTP(t *testing.T) {
 	}
 }
 
+func TestMobileProviderRespectsRefreshScope(t *testing.T) {
+	root := mobileProviderFixture(t, `export default async () => ({auth:{provider:"scoped",methods:[{type:"api"}]},provider:{id:"scoped",models:async()=>({live:{name:"Live"}})}})`)
+	ctx := context.Background()
+	vm, err := mobileOpen(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.call(ctx, "providerInit", map[string]any{"spec": root}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []map[string]any{{"off": []string{"scoped"}}, {"only": []string{"other"}}} {
+		var rows []Provider
+		if err := vm.call(ctx, "providerList", scope, &rows); err != nil || len(rows) != 1 || len(rows[0].Models) != 0 {
+			t.Fatalf("unexpected refresh of disabled provider: %v %+v", err, rows)
+		}
+	}
+	var rows []Provider
+	if err := vm.call(ctx, "providerList", map[string]any{"only": []string{root}}, &rows); err != nil || len(rows) != 1 || len(rows[0].Models) != 1 {
+		t.Fatalf("selected provider did not refresh: %v %+v", err, rows)
+	}
+}
+
 func TestMobileProviderCallAPIKeyLoadAndFetch(t *testing.T) {
 	source := `export default async function Plugin() { return { auth: { provider: "fixture", methods: [{type:"api",label:"API key"}], loader: async getAuth => ({apiKey:(await getAuth()).key,baseURL:"https://api.example.test/v1"}) }, provider: { id:"fixture", name:"Fixture", npm:"@ai-sdk/openai-compatible", models: { "fixture-model": { id:"fixture-model", name:"Fixture Model", api:{id:"fixture-model",npm:"@ai-sdk/openai-compatible"}, limit:{context:8192,output:1024} } } } } }`
 	root := mobileProviderFixture(t, source)
@@ -151,6 +173,13 @@ func TestMobileProviderCallAPIKeyLoadAndFetch(t *testing.T) {
 		_, _ = w.Write([]byte("streamed"))
 	}))
 	defer server.Close()
+	if err := Call(ctx, "load", map[string]any{"provider": "fixture", "account": "fixture#missing"}, &options); err == nil {
+		t.Fatal("missing account used the default account")
+	}
+	if reply, err := Fetch(ctx, FetchRequest{Provider: "fixture", Account: "fixture#missing", URL: server.URL, Proxy: "direct"}); err == nil {
+		reply.Body.Close()
+		t.Fatal("missing account dispatched a request")
+	}
 	response, err := Fetch(ctx, FetchRequest{Provider: "fixture", Account: signedIn.Account, NPM: "@ai-sdk/openai-compatible", URL: server.URL, Method: http.MethodPost, Body: []byte("{}"), Proxy: "direct"})
 	if err != nil {
 		t.Fatal(err)

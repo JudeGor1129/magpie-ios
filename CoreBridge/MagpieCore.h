@@ -20,7 +20,7 @@ char *MagpieSetWebShare(const char *host, const char *port, int enabled, int rot
 int MagpieWebShareBusy(void);
 int MagpieSystemLogin(char *address, int enabled);
 char *MagpieImportPlugin(char *name, char *source);
-char *MagpieImportPluginBundle(const void *archiveBytes, int archiveLength);
+char *MagpieImportPluginBundle(const void *archiveBytes, int archiveLength, int isSource);
 void MagpieFree(char *value);
 
 #ifdef __cplusplus

@@ -168,6 +168,8 @@ def prepare(source: Path | None) -> None:
   shutil.copyfile(REPOSITORY / "CoreBridge" / "lan_test.go", bridge / "lan_test.go")
   shutil.copyfile(REPOSITORY / "CoreBridge" / "web_share_test.go", bridge / "web_share_test.go")
   shutil.copyfile(REPOSITORY / "CoreBridge" / "overlay" / "plugin_import_test.go", bridge / "plugin_import_test.go")
+  (bridge / "testdata").mkdir(exist_ok=True)
+  shutil.copyfile(REPOSITORY / "CoreBridge" / "examples" / "Echo.bundle.js", bridge / "testdata" / "Echo.bundle.js")
   from mobile_perf import apply as optimize_library
   from mobile_library import apply as install_library
   from mobile_plugins import apply as install_plugins

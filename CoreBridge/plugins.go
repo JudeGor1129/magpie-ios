@@ -433,7 +433,7 @@ func readIOSPluginBundle(archive []byte) (iosPluginBundle, error) {
 			return iosPluginBundle{}, nameErr
 		}
 		key := norm.NFC.String(strings.ToLower(name))
-		if previous, exists := folded[key]; exists {
+		if previous, exists := folded[key]; exists && (previous != name || !isDirectory || declared[name]) {
 			return iosPluginBundle{}, fmt.Errorf("ZIP 路径重复或在 iOS 文件系统中冲突：%s 与 %s", previous, name)
 		}
 		folded[key] = name
@@ -504,6 +504,29 @@ func readIOSPluginBundle(archive []byte) (iosPluginBundle, error) {
 		}
 		files[name] = data
 	}
+	if _, exists := files["package.json"]; !exists {
+		root := ""
+		stripped := make(map[string][]byte, len(files))
+		for name, data := range files {
+			if strings.HasPrefix(name, "__MACOSX/") || path.Base(name) == ".DS_Store" {
+				continue
+			}
+			folder, relative, wrapped := strings.Cut(name, "/")
+			if !wrapped || root != "" && root != folder {
+				return iosPluginBundle{}, errors.New("请选择包含一个 package.json 的独立插件目录")
+			}
+			root = folder
+			stripped[relative] = data
+		}
+		files = stripped
+		inner := make([]string, 0, len(directories))
+		for _, directory := range directories {
+			if strings.HasPrefix(directory, root+"/") {
+				inner = append(inner, strings.TrimPrefix(directory, root+"/"))
+			}
+		}
+		directories = inner
+	}
 	manifestData, exists := files["package.json"]
 	if !exists {
 		return iosPluginBundle{}, errors.New("ZIP 根目录缺少 package.json")
@@ -512,7 +535,7 @@ func readIOSPluginBundle(archive []byte) (iosPluginBundle, error) {
 	if err != nil {
 		return iosPluginBundle{}, err
 	}
-	for _, reserved := range []string{iosPluginBundleEntry, iosPluginBundleOriginalManifest} {
+	for _, reserved := range []string{"magpie.generated.cjs", iosPluginBundleOriginalManifest} {
 		reservedKey := norm.NFC.String(strings.ToLower(reserved))
 		for name := range files {
 			if norm.NFC.String(strings.ToLower(name)) == reservedKey {
@@ -567,10 +590,29 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			return fmt.Errorf("无法安全展开 ZIP 插件包：%w", err)
 		}
 	}
+	outputName := iosPluginBundleEntry
+	for name := range bundle.files {
+		if strings.EqualFold(strings.SplitN(name, "/", 2)[0], outputName) {
+			outputName = "magpie.generated.cjs"
+			break
+		}
+	}
+	localFiles := api.Plugin{Name: "ios-package-files", Setup: func(build api.PluginBuild) {
+		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+			rel, err := filepath.Rel(staging, args.Path)
+			if _, ok := bundle.files[filepath.ToSlash(rel)]; err != nil || !ok {
+				return api.OnLoadResult{}, errors.New("插件引用了压缩包外的依赖")
+			}
+			return api.OnLoadResult{}, nil
+		})
+	}}
 	result := api.Build(api.BuildOptions{
 		AbsWorkingDir: staging,
 		EntryPoints:   []string{filepath.FromSlash(bundle.entry)},
-		Outfile:       filepath.Join(staging, iosPluginBundleEntry),
+		Outfile:       filepath.Join(staging, outputName),
+		TsconfigRaw:   "{}",
+		MainFields:    []string{"module", "main"},
+		Plugins:       []api.Plugin{localFiles},
 		Bundle:        true,
 		Write:         false,
 		Format:        api.FormatCommonJS,
@@ -585,7 +627,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 	if len(output) == 0 || len(output) > iosPluginBundleOutputMaxBytes || !utf8.Valid(output) || bytes.IndexByte(output, 0) >= 0 {
 		return errors.New("插件打包结果无效或超过 iOS Provider host 的 12 MiB 限制")
 	}
-	if err := writeIOSBundleFile(staging, iosPluginBundleEntry, output); err != nil {
+	if err := writeIOSBundleFile(staging, outputName, output); err != nil {
 		return fmt.Errorf("无法保存插件打包入口：%w", err)
 	}
 	if err := writeIOSBundleFile(staging, iosPluginBundleOriginalManifest, bundle.manifestData); err != nil {
@@ -597,7 +639,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			metadata[key] = value
 		}
 	}
-	main, err := json.Marshal(iosPluginBundleEntry)
+	main, err := json.Marshal(outputName)
 	if err != nil {
 		return err
 	}
@@ -607,7 +649,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		return err
 	}
 	metadata["type"] = moduleType
-	exports, err := json.Marshal(map[string]string{"./server": "./" + iosPluginBundleEntry})
+	exports, err := json.Marshal(map[string]string{"./server": "./" + outputName})
 	if err != nil {
 		return err
 	}
@@ -641,7 +683,10 @@ func iosPluginBundleFingerprint(root string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if name != root && info.IsDir() {
+		if name == root && info.IsDir() {
+			return nil
+		}
+		if info.IsDir() {
 			relative, err := filepath.Rel(root, name)
 			if err != nil {
 				return err
@@ -732,6 +777,31 @@ func writeIOSPluginBundle(archive []byte) (string, string, error) {
 	return absolute, bundle.name, nil
 }
 
+func iosStandaloneArchive(source []byte) ([]byte, error) {
+	if len(source) == 0 || len(source) > iosPluginBundleOutputMaxBytes || !utf8.Valid(source) || bytes.IndexByte(source, 0) >= 0 {
+		return nil, errors.New("独立 Bundle 应为不超过 12 MiB 的 UTF-8 JavaScript 文件")
+	}
+	var data bytes.Buffer
+	writer := zip.NewWriter(&data)
+	for _, name := range []string{"package.json", "bundle.js"} {
+		file, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			return nil, err
+		}
+		content := source
+		if name == "package.json" {
+			content = []byte(`{"main":"./bundle.js","name":"local-bundle"}`)
+		}
+		if _, err := file.Write(content); err != nil {
+			return nil, err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return data.Bytes(), nil
+}
+
 func importIOSPluginBundle(archive []byte) (iosPluginImport, error) {
 	target, name, err := writeIOSPluginBundle(archive)
 	if err != nil {
@@ -810,7 +880,7 @@ func MagpieImportPlugin(name *C.char, source *C.char) (result *C.char) {
 }
 
 //export MagpieImportPluginBundle
-func MagpieImportPluginBundle(archiveData unsafe.Pointer, archiveLength C.int) (result *C.char) {
+func MagpieImportPluginBundle(archiveData unsafe.Pointer, archiveLength C.int, isSource C.int) (result *C.char) {
 	runtimeLock.Lock()
 	defer runtimeLock.Unlock()
 	defer func() {
@@ -825,7 +895,14 @@ func MagpieImportPluginBundle(archiveData unsafe.Pointer, archiveLength C.int) (
 		return C.CString(`{"error":"ZIP 插件包不能为空且不能超过 20 MiB"}`)
 	}
 	archive := C.GoBytes(archiveData, archiveLength)
-	imported, err := importIOSPluginBundle(archive)
+	var imported iosPluginImport
+	var err error
+	if isSource != 0 {
+		archive, err = iosStandaloneArchive(archive)
+	}
+	if err == nil {
+		imported, err = importIOSPluginBundle(archive)
+	}
 	if err != nil {
 		imported = iosPluginImport{Error: err.Error()}
 	}

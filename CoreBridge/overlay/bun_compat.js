@@ -271,7 +271,10 @@ async function providerList(payload = {}) {
     const account = payload.providerAccounts?.[id] || ''
     const cfg = provider.cfg
     let models = cfg.models || provider.hook.models || {}
-    if (typeof provider.hook.models === 'function') {
+    const stopped = Array.isArray(payload.off) && payload.off.includes(id)
+    const other = Array.isArray(payload.only) && !payload.only.includes(providerSpec) && !payload.with?.includes(id) && !payload.ask?.includes(id)
+    if (typeof models === 'function') models = {}
+    if (!stopped && !other && typeof provider.hook.models === 'function') {
       const proxy = payload.proxies?.[id]?.[account] ?? payload.proxies?.[id]?.[''] ?? payload.proxy ?? ''
       mobileFetchProxy = String(proxy || '')
       const got = await provider.hook.models({

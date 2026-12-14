@@ -48,10 +48,10 @@ def main() -> None:
   native_summary: dict[str, Any] = json.loads(Path('build/full/tests/summary.json').read_text())
   native_counts: dict[str, int] = {key: int(native_summary.get(field, 0)) for key, field in {'passed': 'passedTests', 'failed': 'failedTests', 'skipped': 'skippedTests'}.items()}
   plugin_summary: dict[str, Any] = json.loads(Path('build/full/tests/plugin-summary.json').read_text())
-  if native_counts['passed'] < 57 or native_counts['failed'] or native_counts['skipped']:
+  if native_counts['passed'] < 58 or native_counts['failed'] or native_counts['skipped']:
     raise SystemExit('Native regression gate did not pass')
   required_plugins: set[str] = set(plugin_summary.get('required', []))
-  if len(required_plugins) < 36 or not required_plugins.issubset(set(plugin_summary.get('tests', []))) or plugin_summary.get('bun_version') != '1.4.2' or plugin_summary.get('reference_scope') != 'TypeScript module loading and simple output only' or int(plugin_summary.get('passed', 0)) < 48 or plugin_summary.get('failed') or plugin_summary.get('skipped'):
+  if len(required_plugins) < 38 or not required_plugins.issubset(set(plugin_summary.get('tests', []))) or plugin_summary.get('bun_version') != '1.4.2' or plugin_summary.get('reference_scope') != 'TypeScript module loading and simple output only' or int(plugin_summary.get('passed', 0)) < 50 or plugin_summary.get('failed') or plugin_summary.get('skipped'):
     raise SystemExit('Local plugin and resource library regression gate did not pass')
   benchmark: dict[str, Any] = json.loads(Path('build/full/tests/bench-mobile.json').read_text())
   if benchmark.get('upstream') != revision or benchmark.get('base_commit') != '5ab044d' or benchmark.get('parity') is not True or len(benchmark.get('cases', {})) != 8:

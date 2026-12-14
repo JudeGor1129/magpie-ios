@@ -134,6 +134,8 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
     if err := mobileProviderWriteAuth(provider, account, auth); err != nil { return moejs.Undefined(), err }
     return moejs.Bool(true), nil
   case "fetch":
+    if vm.validationOnly { return moejs.Undefined(), errMobile }
+    if _, bundled := mobileProviderEntry(vm.file); !bundled { return moejs.Undefined(), errMobile }
     var request mobileFetchInput
     target, raw := stringAt(1), stringAt(2)
     if target == "" || json.Unmarshal([]byte(raw), &request) != nil { return moejs.Undefined(), errMobile }
@@ -163,7 +165,13 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
     if !mobileFile(vm.file) { return moejs.Undefined(), errMobile }
     mobileStorage.Lock()
     defer mobileStorage.Unlock()
-    dir := filepath.Join(filepath.Dir(vm.file), fmt.Sprintf("data-%x", sha256.Sum256([]byte(filepath.Base(vm.file)))))
+    folder := filepath.Dir(vm.file)
+    dataKey := filepath.Base(vm.file)
+    if _, bundled := mobileProviderEntry(vm.file); bundled {
+      dataKey = filepath.Base(folder)
+      folder = filepath.Join(settings.Dir(), "ios-plugins")
+    }
+    dir := filepath.Join(folder, fmt.Sprintf("data-%x", sha256.Sum256([]byte(dataKey))))
     if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) { return moejs.Undefined(), errMobile }
     if info, err := os.Lstat(dir); err != nil || !info.IsDir() { return moejs.Undefined(), errMobile }
     path := filepath.Join(dir, name)

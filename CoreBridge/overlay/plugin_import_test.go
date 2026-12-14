@@ -268,6 +268,47 @@ func TestIOSPluginBundleBuildMatchesProviderHostContract(t *testing.T) {
 	}
 }
 
+func TestIOSPluginBundleStandaloneAndWrapped(t *testing.T) {
+	prepareIOSPluginImportTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	t.Setenv("MAGPIE_IOS_GATEWAY", "1")
+	source, err := os.ReadFile(filepath.Join("testdata", "Echo.bundle.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	standalone, err := iosStandaloneArchive(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := iosPluginTestZIP(t, []iosPluginZIPTestEntry{
+		{name: "example/package.json", data: []byte(`{"name":"wrapped","main":"bundle.js"}`)},
+		{name: "example/bundle.js", data: source},
+		{name: "example/", mode: os.ModeDir | 0755},
+	})
+	for _, archive := range [][]byte{standalone, wrapped} {
+		imported, err := importIOSPluginBundle(archive)
+		if err != nil || !imported.Enabled {
+			t.Fatalf("bundle not enabled: %v", err)
+		}
+		answer, err := plugin.RunTool(ctx, imported.Spec, "hello", json.RawMessage(`{}`), "test")
+		if err != nil || answer.Text != "hello" {
+			t.Fatalf("tool returned %+v, err=%v", answer, err)
+		}
+		answer, err = plugin.RunTool(ctx, imported.Spec, "hello", json.RawMessage(`{"text":"喜鹊"}`), "test")
+		if err != nil || answer.Text != "喜鹊" {
+			t.Fatalf("echo returned %+v, err=%v", answer, err)
+		}
+		again, err := importIOSPluginBundle(archive)
+		if err != nil || again.Spec != imported.Spec || !again.Enabled {
+			t.Fatalf("duplicate import failed: %v", err)
+		}
+	}
+	if _, err := iosStandaloneArchive([]byte{0xff, 0}); err == nil {
+		t.Fatal("accepted binary bundle source")
+	}
+}
+
 func TestIOSPluginBundleProviderRoundTrip(t *testing.T) {
 	prepareIOSPluginImportTest(t)
 	t.Setenv("MAGPIE_IOS_GATEWAY", "1")

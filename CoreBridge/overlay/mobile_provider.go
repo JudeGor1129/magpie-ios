@@ -243,10 +243,11 @@ func mobileProviderPayload(e Entry, params map[string]any, provider, account str
 
 func mobileProviderAuth(provider, account string) (string, map[string]any) {
 	all := Auths(provider)
-	if account != "" && account != "new" {
-		if auth := all[account]; auth != nil {
+	if account != "" {
+		if auth := all[account]; account != NewAccount && auth != nil {
 			return account, auth
 		}
+		return "", map[string]any{}
 	}
 	keys := make([]string, 0, len(all))
 	for key := range all {
@@ -451,6 +452,9 @@ func mobileCall(ctx context.Context, method string, params, out any) error {
 	case "apiKey":
 		return mobileProviderAPIKey(ctx, h, e, payload, out)
 	case "load":
+		if mobileString(payload["account"]) != "" && mobileString(payload["authAccount"]) == "" {
+			return errors.New("所选插件账户已不可用，请重新选择")
+		}
 		var options Options
 		if err := h.call(ctx, "providerLoad", payload, &options); err != nil {
 			return err
@@ -668,6 +672,9 @@ func mobileFetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 		account, _ = mobileProviderAuth(r.Provider, "")
 	}
 	payload := mobileProviderPayload(entry, map[string]any{"proxy": r.Proxy}, r.Provider, account)
+	if r.Account != "" && mobileString(payload["authAccount"]) == "" {
+		return nil, errors.New("所选插件账户已不可用，请重新选择")
+	}
 	var options Options
 	if err := host.call(ctx, "providerLoad", payload, &options); err != nil {
 		return nil, err

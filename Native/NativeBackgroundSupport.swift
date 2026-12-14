@@ -17,6 +17,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   private var tracking: Bool = false
   private var requestedAlwaysAuthorization: Bool = false
   private let defaults: UserDefaults
+  private let isApplicationActive: @MainActor () -> Bool
   private let makeLocationManager: () -> CLLocationManager
   var hasRunningResources: Bool { player != nil || sessionActive || manager != nil || tracking }
 
@@ -30,8 +31,9 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     defaults.set(true, forKey: migrationKey)
   }
 
-  init(defaults: UserDefaults = .standard, makeLocationManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {
+  init(defaults: UserDefaults = .standard, isApplicationActive: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }, makeLocationManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {
     self.defaults = defaults
+    self.isApplicationActive = isApplicationActive
     self.makeLocationManager = makeLocationManager
     NativeBackgroundSupport.migrateDefaults(defaults)
     super.init()
@@ -163,7 +165,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     }
     switch source.authorizationStatus {
     case .authorizedWhenInUse:
-      if !requestedAlwaysAuthorization && UIApplication.shared.applicationState == .active {
+      if !requestedAlwaysAuthorization && isApplicationActive() {
         requestedAlwaysAuthorization = true
         locationStatus = "正在请求始终允许定位，以便锁屏后继续更新"
         source.requestAlwaysAuthorization()
@@ -172,20 +174,20 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
         locationStatus = "低精度定位已运行；锁屏持续更新需要始终允许"
         return
       }
-      guard UIApplication.shared.applicationState == .active else { locationStatus = "回到前台后启动定位"; return }
+      guard isApplicationActive() else { locationStatus = "回到前台后启动定位"; return }
       source.allowsBackgroundLocationUpdates = true
       source.startUpdatingLocation()
       tracking = true
       locationStatus = "低精度定位已运行；锁屏持续更新需要始终允许"
     case .authorizedAlways:
       guard !tracking else { locationStatus = "低精度定位已运行"; return }
-      guard UIApplication.shared.applicationState == .active else { locationStatus = "回到前台后启动定位"; return }
+      guard isApplicationActive() else { locationStatus = "回到前台后启动定位"; return }
       source.allowsBackgroundLocationUpdates = true
       source.startUpdatingLocation()
       tracking = true
       locationStatus = "已启动，等待定位更新"
     case .notDetermined:
-      if prompt && UIApplication.shared.applicationState == .active {
+      if prompt && isApplicationActive() {
         locationStatus = "等待定位授权"
         source.requestWhenInUseAuthorization()
       } else {

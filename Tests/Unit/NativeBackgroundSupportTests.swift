@@ -4,6 +4,7 @@ import XCTest
 @testable import Magpie
 
 private final class LocationProbe: CLLocationManager {
+  var active: Bool = false
   var state: CLAuthorizationStatus = .notDetermined
   var whenInUsePrompts: Int = 0
   var alwaysPrompts: Int = 0
@@ -56,9 +57,13 @@ final class NativeBackgroundSupportTests: XCTestCase {
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
     let probe: LocationProbe = LocationProbe()
-    let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs, makeLocationManager: { probe })
+    let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs, isApplicationActive: { probe.active }, makeLocationManager: { probe })
     defer { support.setEnabled(false) }
 
+    support.setEnabled(true)
+    XCTAssertEqual(probe.whenInUsePrompts, 0)
+    XCTAssertFalse(probe.updates)
+    probe.active = true
     support.setEnabled(true)
     XCTAssertTrue(support.audio)
     XCTAssertTrue(support.location)
@@ -67,7 +72,9 @@ final class NativeBackgroundSupportTests: XCTestCase {
 
     probe.state = .authorizedWhenInUse
     support.locationManagerDidChangeAuthorization(probe)
-    await Task.yield()
+    for _ in 0..<50 where !probe.updates {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     XCTAssertEqual(probe.alwaysPrompts, 1)
     XCTAssertTrue(probe.updates)
     XCTAssertTrue(probe.allowsBackgroundLocationUpdates)
@@ -76,7 +83,9 @@ final class NativeBackgroundSupportTests: XCTestCase {
 
     probe.state = .denied
     support.locationManagerDidChangeAuthorization(probe)
-    await Task.yield()
+    for _ in 0..<50 where support.location {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     XCTAssertFalse(support.location)
     XCTAssertFalse(probe.updates)
     XCTAssertFalse(probe.allowsBackgroundLocationUpdates)

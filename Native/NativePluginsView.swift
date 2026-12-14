@@ -70,11 +70,11 @@ enum NativePluginBundleError: Error, Equatable, LocalizedError {
   var errorDescription: String? {
     switch self {
     case .unsupportedType:
-      return "插件包必须是 ZIP 文件。"
+      return "请选择 ZIP、.bundle 或预打包的 bundle.js 文件。"
     case .empty:
-      return "插件 ZIP 文件为空。"
+      return "插件包为空。"
     case .tooLarge:
-      return "插件 ZIP 文件不能超过 20 MiB。"
+      return "插件包不能超过 20 MiB。"
     }
   }
 }
@@ -82,8 +82,13 @@ enum NativePluginBundleError: Error, Equatable, LocalizedError {
 enum NativePluginBundlePolicy {
   static let maximumArchiveByteCount = 20 * 1_048_576
 
+  static func isStandalone(_ name: String) -> Bool {
+    let value: String = name.lowercased()
+    return value.hasSuffix(".bundle") || ["bundle.js", "bundle.mjs", "bundle.cjs"].contains { value == $0 || value.hasSuffix("." + $0) }
+  }
+
   static func validate(fileName: String, data: Data) throws {
-    guard URL(fileURLWithPath: fileName).pathExtension.lowercased() == "zip" else {
+    guard URL(fileURLWithPath: fileName).pathExtension.lowercased() == "zip" || isStandalone(fileName) else {
       throw NativePluginBundleError.unsupportedType
     }
     guard !data.isEmpty else { throw NativePluginBundleError.empty }
@@ -175,7 +180,7 @@ struct NativePluginsScreen: View {
       return
     }
     defer { url.stopAccessingSecurityScopedResource() }
-    if url.pathExtension.lowercased() == "zip" {
+    if url.pathExtension.lowercased() == "zip" || NativePluginBundlePolicy.isStandalone(url.lastPathComponent) {
       importLocalPluginBundleFile(url)
       return
     }
@@ -217,7 +222,7 @@ struct NativePluginsScreen: View {
         data.append(chunk)
       }
       try NativePluginBundlePolicy.validate(fileName: url.lastPathComponent, data: data)
-      model.importLocalPluginBundle(data: data)
+      model.importLocalPluginBundle(data: data, fileName: url.lastPathComponent)
     } catch let error as NativePluginBundleError {
       model.setNotice(error.localizedDescription)
     } catch {
@@ -231,7 +236,7 @@ struct NativePluginsScreen: View {
         Label(model.localState.title, systemImage: localStatusSymbol)
           .font(.subheadline.weight(.semibold))
           .accessibilityIdentifier("magpie.plugins.localStatus")
-        Text("ZIP 包会经过安全校验和依赖打包；本机可运行包内工具及部分 Provider。仅兼容有限的 OpenCode 接口，完整 Bun/Node 运行时不在本机提供。")
+        Text("支持 JS/TS 工具、Bun 请求钩子、.bundle、*.bundle.js 和包含 package.json 的 ZIP。仅导入可信来源。")
           .font(.footnote)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -249,7 +254,7 @@ struct NativePluginsScreen: View {
               .font(.caption)
           }
         }
-        Text("单文件脚本最多 1 MiB。ZIP 包最多 20 MiB 压缩大小、256 个条目和 30 MiB 展开内容；入口与依赖会打包为不超过 12 MiB 的 bundle。Provider 支持 API Key、模型列表和标准 HTTP 请求；OAuth、交互式认证、自定义 Provider Fetch，以及依赖完整 Bun/Node API 的插件不支持。仅导入可信来源。")
+        Text("独立 Bundle 最多 12 MiB。ZIP 最多 20 MiB、256 项，展开后最多 30 MiB，需自带依赖。支持工具、API Key、模型列表和标准 HTTP 请求。OAuth、交互式认证、自定义 Fetch 和完整 Bun 运行时需用远程实例。")
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

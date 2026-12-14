@@ -51,6 +51,16 @@ final class NativePluginFilePolicyTests: XCTestCase {
     }
   }
 
+  func testStandaloneBundleFilesAreRecognized() throws {
+    for name: String in ["demo.bundle", "bundle.js", "demo.Bundle.MJS", "demo.bundle.cjs"] {
+      XCTAssertTrue(NativePluginBundlePolicy.isStandalone(name))
+      XCTAssertNoThrow(try NativePluginBundlePolicy.validate(fileName: name, data: Data("export default {}".utf8)))
+    }
+    for name: String in ["demo.plugin.ts", "somebundle.js", "ordinary.zip", "demo.bundle.js.txt"] {
+      XCTAssertFalse(NativePluginBundlePolicy.isStandalone(name))
+    }
+  }
+
   func testPluginBundleRejectsEmptyAndNonZipFiles() {
     XCTAssertThrowsError(try NativePluginBundlePolicy.validate(fileName: "empty.zip", data: Data())) { error in
       XCTAssertEqual(error as? NativePluginBundleError, .empty)

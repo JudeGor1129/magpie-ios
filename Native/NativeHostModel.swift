@@ -860,21 +860,22 @@ final class NativeHostModel: ObservableObject {
     }
   }
 
-  func importLocalPluginBundle(data archive: Data) {
+  func importLocalPluginBundle(data archive: Data, fileName: String) {
     guard localState == .running else {
       notice = "请先启动本机 Magpie 服务，再导入插件。"
       return
     }
     guard !isImportingLocalPlugin else { return }
     do {
-      try NativePluginBundlePolicy.validate(fileName: "plugin.zip", data: archive)
+      try NativePluginBundlePolicy.validate(fileName: fileName, data: archive)
     } catch {
       notice = error.localizedDescription
       return
     }
+    let isSource: Bool = NativePluginBundlePolicy.isStandalone(fileName) && !archive.starts(with: [0x50, 0x4B, 0x03, 0x04])
     isImportingLocalPlugin = true
     worker.async { [weak self] in
-      let result = Self.importPluginBundleCore(archive: archive)
+      let result = Self.importPluginBundleCore(archive: archive, isSource: isSource)
       Task { @MainActor [weak self] in
         guard let self else { return }
         self.isImportingLocalPlugin = false
@@ -1020,10 +1021,10 @@ final class NativeHostModel: ObservableObject {
     return .success(NativePluginImportOutcome(name: name, spec: spec, enabled: enabled))
   }
 
-  nonisolated private static func importPluginBundleCore(archive: Data) -> Result<NativePluginImportOutcome, NativePluginImportFailure> {
+  nonisolated private static func importPluginBundleCore(archive: Data, isSource: Bool) -> Result<NativePluginImportOutcome, NativePluginImportFailure> {
     let response: UnsafeMutablePointer<CChar>? = archive.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
       guard let baseAddress = buffer.baseAddress else { return nil }
-      return MagpieImportPluginBundle(baseAddress, CInt(archive.count))
+      return MagpieImportPluginBundle(baseAddress, CInt(archive.count), isSource ? 1 : 0)
     }
     guard let response else {
       return .failure(NativePluginImportFailure(message: "本机插件包导入未返回结果。"))
