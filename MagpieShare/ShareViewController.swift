@@ -13,11 +13,15 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         let effect: UIVisualEffect
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             effect = UIGlassEffect(style: .regular)
         } else {
             effect = UIBlurEffect(style: .systemMaterial)
         }
+        #else
+        effect = UIBlurEffect(style: .systemMaterial)
+        #endif
         let material = UIVisualEffectView(effect: effect)
         material.layer.cornerRadius = 28
         material.clipsToBounds = true

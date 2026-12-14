@@ -60,8 +60,15 @@ func mobileFile(file string) bool {
 	}
 	if MobileKind(file) != "" {
 		folder := filepath.Dir(file)
-		name := filepath.Base(folder)
-		return strings.HasPrefix(name, "bundle-") && len(name) == len("bundle-")+64 && filepath.Dir(folder) == filepath.Join(settings.Dir(), "ios-plugins")
+		name := strings.TrimPrefix(filepath.Base(folder), "bundle-")
+		if len(name) != 64 || filepath.Dir(folder) != filepath.Join(settings.Dir(), "ios-plugins") {
+			return false
+		}
+		if _, err := hex.DecodeString(name); err != nil {
+			return false
+		}
+		info, err := os.Lstat(folder)
+		return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 	}
 	_, ok := mobileProviderEntry(file)
 	return ok

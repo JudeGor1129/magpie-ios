@@ -15,22 +15,24 @@ if ! command -v bun >/dev/null 2>&1 || [[ "$(bun --version)" != "$bun_version" ]
   export PATH="$RUNNER_TEMP/magpie-bun/node_modules/@oven/bun-$bun_os-$bun_arch/bin:$PATH"
 fi
 [[ "$(bun --version)" == "$bun_version" ]]
+test_failure=0
 (
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui ./cmd/magpieios
-) | tee build/full/tests/plugins.jsonl
+) | tee build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui -run '^(TestMobileProvider|TestIOSNPM|TestIOSGitHub)' ./internal/plugin
-) | tee -a build/full/tests/plugins.jsonl
+) | tee -a build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui -run '^(TestQuotasOverLAN|TestIOSGatewayBatchSnapshot|TestIOSGatewayRequestEvents|TestIOSGatewayBatchLifecycle|TestIOSGatewayBatchTracksRequestsStartedAfterBegin)$' ./internal/gateway
-) | tee -a build/full/tests/plugins.jsonl
+) | tee -a build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui -run '^(TestIOSWebShareHandler|TestIOSLibrary|TestMobileMarket)' ./internal/gui ./internal/library
-) | tee -a build/full/tests/plugins.jsonl
+) | tee -a build/full/tests/plugins.jsonl || test_failure=1
+[[ "$test_failure" == 0 ]] || exit 1
 python3 - <<'PY'
 import json
 from pathlib import Path
