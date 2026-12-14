@@ -15,7 +15,8 @@
   <key>BGTaskSchedulerPermittedIdentifiers</key>
   <array><string>$(PRODUCT_BUNDLE_IDENTIFIER).gateway.*</string></array>
   <key>UIBackgroundModes</key><array><string>processing</string><string>audio</string><string>location</string></array>
-  <key>NSLocationWhenInUseUsageDescription</key><string>仅在你开启定位保活后，Magpie 使用低精度定位更新，尝试在锁屏或切到后台时维持本机服务。不会保存或上传坐标，可随时关闭。</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Magpie 在本机服务运行时请求低精度定位权限，以便获得后台运行授权并尝试在锁屏后继续服务；坐标不保存或上传，可随时关闭。</string>
+  <key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Magpie 在本机服务运行时持续请求低精度定位，以便尝试在锁屏后继续服务；坐标不保存或上传，可随时关闭。</string>
   <key>NSLocationDefaultAccuracyReduced</key><true/>
   <key>UILaunchScreen</key><dict><key>UIColorName</key><string>MagpieCanvas</string></dict>
   <key>UIApplicationSceneManifest</key>

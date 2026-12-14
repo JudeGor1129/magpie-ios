@@ -149,7 +149,6 @@ final class NativeHostModel: ObservableObject {
       if backgroundGraceEnabled {
         beginBackgroundGraceIfNeeded(for: .localWork)
       } else {
-        gatewayContinuation.stop()
         endBackgroundGrace()
       }
     }
@@ -168,7 +167,9 @@ final class NativeHostModel: ObservableObject {
   private var graceWatch: Task<Void, Never>?
 
   private func syncSupport() {
-    backgroundSupport.setEnabled(!isUITest && backgroundGraceEnabled && localState == .running)
+    let enabled: Bool = !isUITest && backgroundGraceEnabled && localState == .running
+    backgroundSupport.setEnabled(enabled)
+    gatewayContinuation.configure(enabled: enabled, foreground: sceneIsActive && appActivity == .foreground)
   }
   private var keyRequest: Int = 0
   private let credentialVault = NativeCredentialVault()
@@ -190,6 +191,7 @@ final class NativeHostModel: ObservableObject {
     let environment: [String: String] = ProcessInfo.processInfo.environment
     let testing: Bool = environment["MAGPIE_UI_TEST"] != nil
     isUITest = testing
+    NativeBackgroundSupport.migrateDefaults(.standard)
     backgroundGraceEnabled = !testing && (UserDefaults.standard.object(forKey: "backgroundGraceEnabled") as? Bool ?? true)
     keepScreenAwakeForLocalService = !testing && (UserDefaults.standard.object(forKey: "keepScreenAwakeForLocalService") as? Bool ?? false)
     let fileManager: FileManager = FileManager.default
@@ -214,8 +216,8 @@ final class NativeHostModel: ObservableObject {
   var foregroundNotice: String? {
     guard localState == .running else { return nil }
     return backgroundGraceEnabled
-      ? "本机页面加载、共享网页请求、配置写入或系统浏览器交接时，最多申请一次 25 秒处理时间；iOS 仍可提前暂停服务。"
-      : "后台有限处理已关闭；本机服务仅保证前台运行。"
+      ? "后台保活已启用。iOS 26 会自动为当前模型请求申请锁屏继续处理；较早版本仅能申请有限后台时间。系统仍可能暂停服务。"
+      : "后台保活已关闭；本机服务仅保证前台运行。"
   }
 
   var currentPageStatus: String {
@@ -277,7 +279,6 @@ final class NativeHostModel: ObservableObject {
   func stopLocal() {
     guard localState == .running || localState == .starting || isFailure else { return }
     startGeneration += 1
-    gatewayContinuation.stop()
     endBackgroundGrace()
     webShare.reset()
     hideLocalGatewayAPIKey()
@@ -325,6 +326,7 @@ final class NativeHostModel: ObservableObject {
     case .background:
       sceneIsActive = false
       appActivity = .background
+      syncSupport()
       webShare.hideKey()
       hideLocalGatewayAPIKey()
       applyIdleTimerPolicy()
@@ -333,6 +335,7 @@ final class NativeHostModel: ObservableObject {
       sceneIsActive = false
       webShare.hideKey()
       hideLocalGatewayAPIKey()
+      syncSupport()
       applyIdleTimerPolicy()
     @unknown default:
       break
@@ -857,6 +860,38 @@ final class NativeHostModel: ObservableObject {
     }
   }
 
+  func importLocalPluginBundle(data archive: Data) {
+    guard localState == .running else {
+      notice = "请先启动本机 Magpie 服务，再导入插件。"
+      return
+    }
+    guard !isImportingLocalPlugin else { return }
+    do {
+      try NativePluginBundlePolicy.validate(fileName: "plugin.zip", data: archive)
+    } catch {
+      notice = error.localizedDescription
+      return
+    }
+    isImportingLocalPlugin = true
+    worker.async { [weak self] in
+      let result = Self.importPluginBundleCore(archive: archive)
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.isImportingLocalPlugin = false
+        self.endBackgroundGraceIfLocalWorkIsComplete()
+        switch result {
+        case .success(let outcome):
+          self.openLocalView("plugins")
+          self.notice = outcome.enabled
+            ? "插件包已安全打包并登记；本机支持其中工具及部分 Provider 接口，OAuth 和交互式认证不支持。"
+            : "插件包已打包并登记，但保留原有停用状态；本机支持范围包括工具和部分 Provider 接口。"
+        case .failure(let failure):
+          self.notice = failure.message
+        }
+      }
+    }
+  }
+
   func confirmImport(_ preview: NativeImportPreview) {
     pendingImport = nil
     guard localState == .running, let localURL else {
@@ -981,6 +1016,31 @@ final class NativeHostModel: ObservableObject {
           let spec = result["spec"] as? String, !spec.isEmpty,
           let enabled = result["enabled"] as? Bool else {
       return .failure(NativePluginImportFailure(message: "本机插件未能登记到 Magpie。"))
+    }
+    return .success(NativePluginImportOutcome(name: name, spec: spec, enabled: enabled))
+  }
+
+  nonisolated private static func importPluginBundleCore(archive: Data) -> Result<NativePluginImportOutcome, NativePluginImportFailure> {
+    let response: UnsafeMutablePointer<CChar>? = archive.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+      guard let baseAddress = buffer.baseAddress else { return nil }
+      return MagpieImportPluginBundle(baseAddress, CInt(archive.count))
+    }
+    guard let response else {
+      return .failure(NativePluginImportFailure(message: "本机插件包导入未返回结果。"))
+    }
+    defer { MagpieFree(response) }
+    guard let data = String(cString: response).data(using: .utf8),
+          let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      return .failure(NativePluginImportFailure(message: "本机插件包导入返回了无效结果。"))
+    }
+    if let error = result["error"] as? String, !error.isEmpty {
+      return .failure(NativePluginImportFailure(message: error))
+    }
+    guard result["url"] as? String == "/?view=plugins",
+          let name = result["name"] as? String, !name.isEmpty,
+          let spec = result["spec"] as? String, !spec.isEmpty,
+          let enabled = result["enabled"] as? Bool else {
+      return .failure(NativePluginImportFailure(message: "本机插件包未能登记到 Magpie。"))
     }
     return .success(NativePluginImportOutcome(name: name, spec: spec, enabled: enabled))
   }

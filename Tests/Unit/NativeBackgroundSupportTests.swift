@@ -5,70 +5,88 @@ import XCTest
 
 private final class LocationProbe: CLLocationManager {
   var state: CLAuthorizationStatus = .notDetermined
-  var prompts: Int = 0
+  var whenInUsePrompts: Int = 0
+  var alwaysPrompts: Int = 0
   var updates: Bool = false
   override var authorizationStatus: CLAuthorizationStatus { state }
-  override func requestWhenInUseAuthorization() { prompts += 1 }
+  override func requestWhenInUseAuthorization() { whenInUsePrompts += 1 }
+  override func requestAlwaysAuthorization() { alwaysPrompts += 1 }
   override func startUpdatingLocation() { updates = true }
   override func stopUpdatingLocation() { updates = false }
 }
 
 final class NativeBackgroundSupportTests: XCTestCase {
   @MainActor
-  func testBackgroundModesRequireOptInAndAnActiveCore() throws {
+  func testLegacyKeepaliveOptOutMigratesOnAndExplicitOptOutPersists() throws {
     let name: String = "magpie.test.\(UUID().uuidString)"
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
+    prefs.set(false, forKey: "magpie.background.audio")
+    prefs.set(false, forKey: "magpie.background.location")
+    prefs.set(false, forKey: "backgroundGraceEnabled")
+
     let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs)
-    XCTAssertFalse(support.audio)
-    XCTAssertFalse(support.location)
+    XCTAssertTrue(support.audio)
+    XCTAssertTrue(support.location)
+    XCTAssertTrue(prefs.bool(forKey: "backgroundGraceEnabled"))
+    XCTAssertTrue(prefs.bool(forKey: "magpie.background.defaultsMigrated"))
+
+    support.setAudio(false)
+    support.setLocation(false)
     support.setAudio(true)
     support.setLocation(true)
     XCTAssertFalse(support.audio)
     XCTAssertFalse(support.location)
     support.setEnabled(true)
-    XCTAssertTrue(support.locationStatus.isEmpty)
     XCTAssertTrue(support.audioStatus.isEmpty)
+    XCTAssertTrue(support.locationStatus.isEmpty)
     support.setEnabled(false)
-    XCTAssertNil(prefs.object(forKey: "magpie.background.location"))
-    XCTAssertNil(prefs.object(forKey: "magpie.background.audio"))
+    XCTAssertFalse(support.hasRunningResources)
+
+    let restored: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs)
+    XCTAssertFalse(restored.audio)
+    XCTAssertFalse(restored.location)
+    XCTAssertFalse(prefs.bool(forKey: "magpie.background.audio"))
+    XCTAssertFalse(prefs.bool(forKey: "magpie.background.location"))
   }
 
   @MainActor
-  func testBackgroundShutdownAndPermissionChanges() async throws {
+  func testServiceStartAutomaticallyStartsAudioAndRequestsAlwaysLocation() async throws {
     let name: String = "magpie.test.\(UUID().uuidString)"
     let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
     defer { prefs.removePersistentDomain(forName: name) }
     let probe: LocationProbe = LocationProbe()
     let support: NativeBackgroundSupport = NativeBackgroundSupport(defaults: prefs, makeLocationManager: { probe })
     defer { support.setEnabled(false) }
+
     support.setEnabled(true)
-    XCTAssertEqual(probe.prompts, 0)
-    support.setLocation(true)
-    XCTAssertEqual(probe.prompts, 1)
-    probe.state = .denied
-    support.setEnabled(true)
-    XCTAssertFalse(support.location)
-    XCTAssertFalse(support.hasRunningResources)
-    XCTAssertNil(probe.delegate)
+    XCTAssertTrue(support.audio)
+    XCTAssertTrue(support.location)
+    XCTAssertFalse(support.audioStatus.isEmpty)
+    XCTAssertEqual(probe.whenInUsePrompts, 1)
+
     probe.state = .authorizedWhenInUse
-    support.setLocation(true)
+    support.locationManagerDidChangeAuthorization(probe)
+    await Task.yield()
+    XCTAssertEqual(probe.alwaysPrompts, 1)
     XCTAssertTrue(probe.updates)
     XCTAssertTrue(probe.allowsBackgroundLocationUpdates)
     XCTAssertEqual(probe.desiredAccuracy, kCLLocationAccuracyThreeKilometers)
-    support.setAudio(true)
-    XCTAssertTrue(support.audio)
-    XCTAssertFalse(support.audioStatus.isEmpty)
-    support.setEnabled(false)
+    XCTAssertTrue(support.locationStatus.contains("始终允许"))
+
+    probe.state = .denied
     support.locationManagerDidChangeAuthorization(probe)
     await Task.yield()
+    XCTAssertFalse(support.location)
     XCTAssertFalse(probe.updates)
     XCTAssertFalse(probe.allowsBackgroundLocationUpdates)
     XCTAssertNil(probe.delegate)
+
+    support.setEnabled(false)
     XCTAssertFalse(support.hasRunningResources)
     XCTAssertTrue(support.locationStatus.isEmpty)
     XCTAssertTrue(support.audioStatus.isEmpty)
-    XCTAssertEqual(probe.prompts, 1)
+    XCTAssertEqual(probe.alwaysPrompts, 1)
   }
 
   func testSilentTrackCanBeDecoded() throws {
@@ -86,6 +104,6 @@ final class NativeBackgroundSupportTests: XCTestCase {
     XCTAssertEqual(Set(modes), Set(["processing", "audio", "location"]))
     XCTAssertEqual(info["NSLocationDefaultAccuracyReduced"] as? Bool, true)
     XCTAssertTrue((info["NSLocationWhenInUseUsageDescription"] as? String)?.contains("定位") == true)
-    XCTAssertNil(info["NSLocationAlwaysAndWhenInUseUsageDescription"])
+    XCTAssertTrue((info["NSLocationAlwaysAndWhenInUseUsageDescription"] as? String)?.contains("定位") == true)
   }
 }

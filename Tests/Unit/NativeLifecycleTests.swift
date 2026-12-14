@@ -2,6 +2,36 @@ import XCTest
 @testable import Magpie
 
 final class NativeLifecycleTests: XCTestCase {
+  @MainActor
+  func testGatewayContinuationAutomationDefaultsOnAndPersistsChanges() throws {
+    let name: String = "magpie.test.\(UUID().uuidString)"
+    let prefs: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { prefs.removePersistentDomain(forName: name) }
+
+    let continuation: NativeGatewayContinuation = NativeGatewayContinuation(defaults: prefs)
+    XCTAssertTrue(continuation.automatic)
+    continuation.setAutomatic(false)
+    XCTAssertFalse(continuation.automatic)
+    XCTAssertEqual(continuation.status, "自动锁屏处理已暂停。")
+
+    let restored: NativeGatewayContinuation = NativeGatewayContinuation(defaults: prefs)
+    XCTAssertFalse(restored.automatic)
+    restored.setAutomatic(true)
+    XCTAssertTrue(restored.automatic)
+    XCTAssertEqual(restored.status, "自动锁屏处理已启用，等待本机服务运行。")
+  }
+
+  func testGatewayProgressTracksCompletedRequestsWithoutIncreasingBatch() throws {
+    var progress: NativeGatewayProgress = try XCTUnwrap(NativeGatewayProgress(count: 3))
+    progress.observe(2)
+    XCTAssertEqual(progress.finished, 1)
+    progress.observe(5)
+    XCTAssertEqual(progress.pending, 2)
+    progress.observe(0)
+    XCTAssertEqual(progress.finished, 3)
+    XCTAssertNil(NativeGatewayProgress(count: 0))
+  }
+
   func testBackgroundExecutionRequiresEnabledPendingWorkAndOneAttempt() {
     XCTAssertTrue(NativeLifecyclePolicy.canBeginBackgroundExecution(
       backgroundGraceEnabled: true,

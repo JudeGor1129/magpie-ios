@@ -15,16 +15,30 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   private var interrupted: Bool = false
   private var sessionActive: Bool = false
   private var tracking: Bool = false
+  private var requestedAlwaysAuthorization: Bool = false
   private let defaults: UserDefaults
   private let makeLocationManager: () -> CLLocationManager
   var hasRunningResources: Bool { player != nil || sessionActive || manager != nil || tracking }
 
+  static func migrateDefaults(_ defaults: UserDefaults) {
+    let migrationKey: String = "magpie.background.defaultsMigrated"
+    guard !defaults.bool(forKey: migrationKey) else { return }
+    for key in ["magpie.background.audio", "magpie.background.location", "backgroundGraceEnabled"] {
+      let stored: Any? = defaults.object(forKey: key)
+      if stored == nil || (stored as? Bool) == false { defaults.set(true, forKey: key) }
+    }
+    defaults.set(true, forKey: migrationKey)
+  }
+
   init(defaults: UserDefaults = .standard, makeLocationManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {
     self.defaults = defaults
     self.makeLocationManager = makeLocationManager
+    NativeBackgroundSupport.migrateDefaults(defaults)
     super.init()
-    audio = defaults.bool(forKey: "magpie.background.audio")
-    location = defaults.bool(forKey: "magpie.background.location")
+    audio = defaults.object(forKey: "magpie.background.audio") as? Bool ?? true
+    location = defaults.object(forKey: "magpie.background.location") as? Bool ?? true
+    defaults.set(audio, forKey: "magpie.background.audio")
+    defaults.set(location, forKey: "magpie.background.location")
     NotificationCenter.default.addObserver(self, selector: #selector(interruption(_:)), name: AVAudioSession.interruptionNotification, object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(resetMedia), name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
   }
@@ -33,7 +47,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     enabled = value
     if value {
       syncAudio()
-      syncLocation(prompt: false)
+      syncLocation(prompt: true)
     } else {
       releaseAudio()
       stopLocation()
@@ -133,6 +147,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     manager?.delegate = nil
     manager = nil
     tracking = false
+    requestedAlwaysAuthorization = false
   }
 
   private func syncLocation(prompt: Bool) {
@@ -147,16 +162,35 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
       source.pausesLocationUpdatesAutomatically = false
     }
     switch source.authorizationStatus {
-    case .authorizedAlways, .authorizedWhenInUse:
-      guard !tracking else { return }
+    case .authorizedWhenInUse:
+      if !requestedAlwaysAuthorization && UIApplication.shared.applicationState == .active {
+        requestedAlwaysAuthorization = true
+        locationStatus = "正在请求始终允许定位，以便锁屏后继续更新"
+        source.requestAlwaysAuthorization()
+      }
+      guard !tracking else {
+        locationStatus = "低精度定位已运行；锁屏持续更新需要始终允许"
+        return
+      }
+      guard UIApplication.shared.applicationState == .active else { locationStatus = "回到前台后启动定位"; return }
+      source.allowsBackgroundLocationUpdates = true
+      source.startUpdatingLocation()
+      tracking = true
+      locationStatus = "低精度定位已运行；锁屏持续更新需要始终允许"
+    case .authorizedAlways:
+      guard !tracking else { locationStatus = "低精度定位已运行"; return }
       guard UIApplication.shared.applicationState == .active else { locationStatus = "回到前台后启动定位"; return }
       source.allowsBackgroundLocationUpdates = true
       source.startUpdatingLocation()
       tracking = true
       locationStatus = "已启动，等待定位更新"
     case .notDetermined:
-      locationStatus = prompt ? "等待定位授权" : "重新开启以授权定位"
-      if prompt { source.requestWhenInUseAuthorization() }
+      if prompt && UIApplication.shared.applicationState == .active {
+        locationStatus = "等待定位授权"
+        source.requestWhenInUseAuthorization()
+      } else {
+        locationStatus = "回到前台后请求定位授权"
+      }
     default:
       stopLocation()
       location = false
@@ -177,7 +211,9 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     let id: ObjectIdentifier = ObjectIdentifier(manager)
     Task { @MainActor [weak self] in
       guard let self, let source = self.manager, ObjectIdentifier(source) == id, self.tracking else { return }
-      if self.locationStatus != "低精度定位已运行" { self.locationStatus = "低精度定位已运行" }
+      self.locationStatus = source.authorizationStatus == .authorizedAlways
+        ? "低精度定位已运行"
+        : "低精度定位已运行；锁屏持续更新需要始终允许"
     }
   }
 

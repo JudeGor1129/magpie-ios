@@ -62,6 +62,35 @@ enum NativePluginFilePolicy {
   }
 }
 
+enum NativePluginBundleError: Error, Equatable, LocalizedError {
+  case unsupportedType
+  case empty
+  case tooLarge
+
+  var errorDescription: String? {
+    switch self {
+    case .unsupportedType:
+      return "插件包必须是 ZIP 文件。"
+    case .empty:
+      return "插件 ZIP 文件为空。"
+    case .tooLarge:
+      return "插件 ZIP 文件不能超过 20 MiB。"
+    }
+  }
+}
+
+enum NativePluginBundlePolicy {
+  static let maximumArchiveByteCount = 20 * 1_048_576
+
+  static func validate(fileName: String, data: Data) throws {
+    guard URL(fileURLWithPath: fileName).pathExtension.lowercased() == "zip" else {
+      throw NativePluginBundleError.unsupportedType
+    }
+    guard !data.isEmpty else { throw NativePluginBundleError.empty }
+    guard data.count <= maximumArchiveByteCount else { throw NativePluginBundleError.tooLarge }
+  }
+}
+
 struct NativePluginsScreen: View {
   @ObservedObject var model: NativeHostModel
   @Environment(\.dismiss) private var dismiss
@@ -126,7 +155,7 @@ struct NativePluginsScreen: View {
     .sheet(isPresented: $showingRemotePage) {
       NativeWebScreen(model: model, requestedView: "plugins")
     }
-    .fileImporter(isPresented: $showingLocalPluginImporter, allowedContentTypes: [.item]) { result in
+    .fileImporter(isPresented: $showingLocalPluginImporter, allowedContentTypes: [.zip, .item]) { result in
       switch result {
       case .success(let url):
         importLocalPluginFile(url)
@@ -146,6 +175,10 @@ struct NativePluginsScreen: View {
       return
     }
     defer { url.stopAccessingSecurityScopedResource() }
+    if url.pathExtension.lowercased() == "zip" {
+      importLocalPluginBundleFile(url)
+      return
+    }
     do {
       try NativePluginFilePolicy.validateFilename(url.lastPathComponent)
       let resourceValues = try? url.resourceValues(forKeys: [.fileSizeKey])
@@ -169,13 +202,36 @@ struct NativePluginsScreen: View {
     }
   }
 
+  private func importLocalPluginBundleFile(_ url: URL) {
+    do {
+      let resourceValues = try? url.resourceValues(forKeys: [.fileSizeKey])
+      if let fileSize = resourceValues?.fileSize, fileSize > NativePluginBundlePolicy.maximumArchiveByteCount {
+        throw NativePluginBundleError.tooLarge
+      }
+      let handle: FileHandle = try FileHandle(forReadingFrom: url)
+      defer { try? handle.close() }
+      var data: Data = Data()
+      while data.count <= NativePluginBundlePolicy.maximumArchiveByteCount {
+        let remaining = NativePluginBundlePolicy.maximumArchiveByteCount + 1 - data.count
+        guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else { break }
+        data.append(chunk)
+      }
+      try NativePluginBundlePolicy.validate(fileName: url.lastPathComponent, data: data)
+      model.importLocalPluginBundle(data: data)
+    } catch let error as NativePluginBundleError {
+      model.setNotice(error.localizedDescription)
+    } catch {
+      model.setNotice("无法读取插件 ZIP 文件。")
+    }
+  }
+
   private var localMode: some View {
     VStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 8) {
         Label(model.localState.title, systemImage: localStatusSymbol)
           .font(.subheadline.weight(.semibold))
           .accessibilityIdentifier("magpie.plugins.localStatus")
-        Text("本机支持内置 Go 插件、网关中间件、兼容的 Bun 请求钩子和 OpenCode 工具。完整 Bun、npm 依赖和桌面进程需要远程实例。")
+        Text("ZIP 包会经过安全校验和依赖打包；本机可运行包内工具及部分 Provider。仅兼容有限的 OpenCode 接口，完整 Bun/Node 运行时不在本机提供。")
           .font(.footnote)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -189,11 +245,11 @@ struct NativePluginsScreen: View {
           .disabled(model.localState != .running || model.isImportingLocalPlugin)
           .accessibilityIdentifier("magpie.plugins.importLocal")
           if model.isImportingLocalPlugin {
-            ProgressView("正在验证并启用")
+            ProgressView("正在校验并打包")
               .font(.caption)
           }
         }
-        Text("UTF-8 单文件，最多 1 MiB。支持 .middleware 和 .gateway 的 JS、MJS 文件，以及 .hooks、.tools 和 .plugin 的 JS、MJS、TS、MTS 文件。仅导入可信来源的插件。")
+        Text("单文件脚本最多 1 MiB。ZIP 包最多 20 MiB 压缩大小、256 个条目和 30 MiB 展开内容；入口与依赖会打包为不超过 12 MiB 的 bundle。Provider 支持 API Key、模型列表和标准 HTTP 请求；OAuth、交互式认证、自定义 Provider Fetch，以及依赖完整 Bun/Node API 的插件不支持。仅导入可信来源。")
           .font(.caption)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

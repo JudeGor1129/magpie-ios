@@ -7,8 +7,6 @@ import (
 	"github.com/yetone/magpie/internal/gui"
 )
 
-var gatewayBatch gateway.IOSGatewayBatch
-
 //export MagpieGatewayPending
 func MagpieGatewayPending() C.int {
 	return C.int(gui.ServedGateway().IOSGatewayPending())
@@ -16,15 +14,15 @@ func MagpieGatewayPending() C.int {
 
 //export MagpieGatewayBeginBatch
 func MagpieGatewayBeginBatch() C.int {
-	return C.int(gatewayBatch.Begin(gui.ServedGateway))
+	return C.int(gateway.IOSGatewayBeginBatch(gui.ServedGateway))
 }
 
 //export MagpieGatewayBatchPending
 func MagpieGatewayBatchPending() C.int {
-	return C.int(gatewayBatch.Pending(gui.ServedGateway))
+	return C.int(gateway.IOSGatewayBatchPending(gui.ServedGateway))
 }
 
 //export MagpieGatewayEndBatch
 func MagpieGatewayEndBatch() {
-	gatewayBatch.End()
+	gateway.IOSGatewayEndBatch()
 }

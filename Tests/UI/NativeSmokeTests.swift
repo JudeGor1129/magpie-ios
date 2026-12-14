@@ -176,6 +176,12 @@ final class NativeSmokeTests: XCTestCase {
     let backgroundGrace: XCUIElement = app.switches["magpie.settings.backgroundGrace"]
     XCTAssertTrue(backgroundGrace.waitForExistence(timeout: 10))
     XCTAssertTrue(app.switches["magpie.settings.keepAwake"].firstMatch.waitForExistence(timeout: 5))
+    if #available(iOS 26.0, *) {
+      let automaticGateway: XCUIElement = app.switches["magpie.settings.autoGatewayContinuation"].firstMatch
+      XCTAssertTrue(automaticGateway.waitForExistence(timeout: 5))
+      XCTAssertFalse(automaticGateway.isEnabled)
+      XCTAssertTrue(app.staticTexts["magpie.settings.continueStatus"].exists)
+    }
     let localAddress: XCUIElement = app.buttons["magpie.settings.localGateway.address"]
     XCTAssertTrue(localAddress.waitForExistence(timeout: 10))
     XCTAssertTrue(localAddress.label.hasPrefix("http://127.0.0.1:"))

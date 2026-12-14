@@ -69,6 +69,29 @@ func TestIOSGatewayBatchSnapshot(t *testing.T) {
 	}
 }
 
+func TestIOSGatewayBatchTracksRequestsStartedAfterBegin(t *testing.T) {
+	var s Server
+	t.Cleanup(s.idle.stop)
+	var current func() *Server = func() *Server { return &s }
+	defer IOSGatewayEndBatch()
+	var first func() = iosHoldGatewayRequest(t, &s)
+	if IOSGatewayBeginBatch(current) != 1 {
+		t.Fatal("missing initial request")
+	}
+	var second func() = iosHoldGatewayRequest(t, &s)
+	if IOSGatewayBatchPending(current) != 2 {
+		t.Fatal("request started after continuation was not tracked")
+	}
+	first()
+	if IOSGatewayBatchPending(current) != 1 {
+		t.Fatal("completed request remained in the continuation batch")
+	}
+	second()
+	if IOSGatewayBatchPending(current) != 0 {
+		t.Fatal("completed continuation batch remained active")
+	}
+}
+
 func TestIOSGatewayBatchLifecycle(t *testing.T) {
 	var a, b Server
 	t.Cleanup(a.idle.stop)

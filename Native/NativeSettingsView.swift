@@ -29,7 +29,7 @@ struct NativeSettingsScreen: View {
           Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
             .accessibilityIdentifier("magpie.settings.keepAwake")
           NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
-          Text("静音播放和定位会增加耗电。定位使用低精度更新，不记录或上传位置。iOS 仍可能暂停服务。")
+          Text("静音音频和低精度定位会增加耗电。锁屏后持续定位需要授予“始终允许”；iOS 仍可能提前暂停本机服务。")
             .font(.footnote).foregroundStyle(.secondary)
           NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
         }

@@ -19,7 +19,11 @@ fi
 ) | tee build/full/tests/plugins.jsonl
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestQuotasOverLAN|TestIOSGatewayBatchSnapshot|TestIOSGatewayBatchLifecycle)$' ./internal/gateway
+  go test -json -count=1 -timeout 3m -tags nogui -run '^TestMobileProvider' ./internal/plugin
+) | tee -a build/full/tests/plugins.jsonl
+(
+  cd build/core/source
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestQuotasOverLAN|TestIOSGatewayBatchSnapshot|TestIOSGatewayBatchLifecycle|TestIOSGatewayBatchTracksRequestsStartedAfterBegin)$' ./internal/gateway
 ) | tee -a build/full/tests/plugins.jsonl
 (
   cd build/core/source
@@ -43,6 +47,7 @@ required: set[str] = {
   'TestIOSWebShareHandlerServesPageAndAPIToSeparateBrowsers',
   'TestIOSGatewayBatchSnapshot',
   'TestIOSGatewayBatchLifecycle',
+  'TestIOSGatewayBatchTracksRequestsStartedAfterBegin',
   'TestIOSLibraryPackages',
   'TestIOSLibraryLoopbackOnly',
   'TestIOSLibraryAttachment',
@@ -50,6 +55,16 @@ required: set[str] = {
   'TestIOSLibrarySkillInvalidInput',
   'TestIOSPluginImportRejectsBeforeListMutation',
   'TestIOSPluginImportRunsAndIsIdempotentAcrossOffOn',
+  'TestIOSPluginBundleRejectsUnsafeZIPEntries',
+  'TestIOSPluginBundleRejectsInvalidManifestAndSource',
+  'TestIOSPluginBundleEnforcesZIPSizeAndEntryLimits',
+  'TestIOSPluginBundleBuildMatchesProviderHostContract',
+  'TestIOSPluginBundleProviderRoundTrip',
+  'TestMobileProviderEntryUsesGeneratedServerExport',
+  'TestMobileProviderFactoryStaticModelsAPIKeyAndLoader',
+  'TestMobileProviderBundleToolLoadsAndRunsWithoutProvider',
+  'TestMobileProviderFetchRequestUsesGoHTTP',
+  'TestMobileProviderCallAPIKeyLoadAndFetch',
   'TestIOSPluginImportAcceptsDefaultHooksStrategiesAndUsage',
   'TestIOSBunHooksTypeScriptExecutes',
   'TestIOSBunToolsTypeScriptExecutes',

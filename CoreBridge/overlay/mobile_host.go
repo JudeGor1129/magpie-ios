@@ -35,9 +35,13 @@ func MobileKind(file string) string {
 }
 
 func mobileFile(file string) bool {
-  if !filepath.IsAbs(file) || MobileKind(file) == "" { return false }
-  folder := filepath.Dir(file)
-  return len(filepath.Base(folder)) == 64 && filepath.Dir(folder) == filepath.Join(settings.Dir(), "ios-plugins")
+  if !filepath.IsAbs(file) { return false }
+  if MobileKind(file) != "" {
+    folder := filepath.Dir(file)
+    return len(filepath.Base(folder)) == 64 && filepath.Dir(folder) == filepath.Join(settings.Dir(), "ios-plugins")
+  }
+  _, ok := mobileProviderEntry(file)
+  return ok
 }
 
 func PrepareMobile(name, source string) (string, error) {
@@ -87,6 +91,7 @@ type mobileVM struct {
   file string
   validationOnly bool
   validationFiles map[string]string
+  providerIDs map[string]struct{}
   outcome string
   count uint64
 }
@@ -121,6 +126,23 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
       if err == nil && n >= 0 && n <= 32768 && n == float64(uint64(n)) { vm.count = uint64(n) }
     }
     return moejs.Undefined(), nil
+  case "authSet":
+    provider, account, raw := stringAt(1), stringAt(2), stringAt(3)
+    var auth map[string]any
+    if provider == "" || account == "" || raw == "" || json.Unmarshal([]byte(raw), &auth) != nil { return moejs.Undefined(), errMobile }
+    if _, ok := vm.providerIDs[provider]; !ok { return moejs.Undefined(), errors.New("插件只能保存自己声明的 Provider 认证") }
+    if err := mobileProviderWriteAuth(provider, account, auth); err != nil { return moejs.Undefined(), err }
+    return moejs.Bool(true), nil
+  case "fetch":
+    var request mobileFetchInput
+    target, raw := stringAt(1), stringAt(2)
+    if target == "" || json.Unmarshal([]byte(raw), &request) != nil { return moejs.Undefined(), errMobile }
+    if request.Proxy == "" { request.Proxy = stringAt(3) }
+    response, err := mobileProviderFetchRequest(vm.ctx, target, request)
+    if err != nil { return moejs.Undefined(), err }
+    value, err := vm.rt.FromGo(response)
+    if err != nil { return moejs.Undefined(), errMobile }
+    return value, nil
   case "read", "exists", "write":
     name := strings.TrimPrefix(stringAt(1), "./")
     if name == "" || len(name) > 128 || strings.ContainsAny(name, "/\\:\x00") || strings.HasPrefix(name, ".") { return moejs.Undefined(), errMobile }
@@ -219,11 +241,19 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
 }
 
 func mobileOpen(ctx context.Context, file string) (*mobileVM, error) {
+  if entry, ok := mobileProviderEntry(file); ok { file = entry }
   if !mobileFile(file) { return nil, errMobile }
   info, err := os.Lstat(file)
-  if err != nil || !info.Mode().IsRegular() || info.Size() > 2*mobileLimit { return nil, errMobile }
+  limit := int64(2*mobileLimit)
+  if _, ok := mobileProviderEntry(file); ok { limit = mobileProviderPackageLimit }
+  if err != nil || !info.Mode().IsRegular() || info.Size() > limit { return nil, errMobile }
   data, err := os.ReadFile(file)
   if err != nil { return nil, errMobile }
+  if strings.EqualFold(filepath.Ext(file), ".mjs") {
+    out := api.Transform(string(data), api.TransformOptions{Loader:api.LoaderJS, Sourcefile:file, Format:api.FormatCommonJS, Target:api.ES2020, Platform:api.PlatformNeutral})
+    if len(out.Errors) != 0 || len(out.Code) == 0 || len(out.Code) > mobileProviderPackageLimit { return nil, errMobile }
+    data = out.Code
+  }
   return mobileLoad(ctx, string(data), file)
 }
 
@@ -242,7 +272,12 @@ func mobilePlugins(ctx context.Context) ([]Loaded, error) {
   var list []Loaded
   for _, e := range Load().Plugins {
     if ctx.Err() != nil { return nil, ctx.Err() }
-    if e.Off || !mobileFile(e.Spec) || MobileKind(e.Spec) == "hooks" { continue }
+    if e.Off || MobileKind(e.Spec) == "hooks" { continue }
+    if _, ok := mobileProviderEntry(e.Spec); ok {
+      list = append(list, mobileProviderLoaded(ctx, e))
+      continue
+    }
+    if !mobileFile(e.Spec) { continue }
     item := Loaded{Spec:e.Spec}
     if err := mobileTools(ctx, e, "", nil, "", &item.Tools); err != nil { item.Error = err.Error() }
     list = append(list, item)
@@ -257,7 +292,13 @@ func mobileRunTool(ctx context.Context, spec, name string, args json.RawMessage,
     if e.Spec != spec || e.Off || name == "" || MobileKind(e.Spec) == "hooks" { continue }
     if len(args) == 0 || string(args) == "null" { args = json.RawMessage(`{}`) }
     var out ToolAnswer
-    if err := mobileTools(ctx, e, name, args, agent, &out); err != nil { return ToolAnswer{}, err }
+    if _, bundled := mobileProviderEntry(e.Spec); bundled {
+      h, err := mobileProviderRuntimeFor(ctx, e)
+      if err != nil { return ToolAnswer{}, err }
+      if e.Options == nil { e.Options = map[string]any{} }
+      payload := map[string]any{"options":e.Options, "name":name, "args":args, "agent":agent}
+      if err := h.call(ctx, "tool", payload, &out); err != nil { return ToolAnswer{}, err }
+    } else if err := mobileTools(ctx, e, name, args, agent, &out); err != nil { return ToolAnswer{}, err }
     return out, nil
   }
   return ToolAnswer{}, errors.New("此工具未启用")

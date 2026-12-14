@@ -42,6 +42,24 @@ final class NativePluginFilePolicyTests: XCTestCase {
     }
   }
 
+  func testPluginBundleAllowsExactly20MiBAndRejectsLargerInput() throws {
+    let accepted = Data(repeating: 0, count: NativePluginBundlePolicy.maximumArchiveByteCount)
+    XCTAssertNoThrow(try NativePluginBundlePolicy.validate(fileName: "plugin.ZIP", data: accepted))
+    let oversized = Data(repeating: 0, count: NativePluginBundlePolicy.maximumArchiveByteCount + 1)
+    XCTAssertThrowsError(try NativePluginBundlePolicy.validate(fileName: "large.zip", data: oversized)) { error in
+      XCTAssertEqual(error as? NativePluginBundleError, .tooLarge)
+    }
+  }
+
+  func testPluginBundleRejectsEmptyAndNonZipFiles() {
+    XCTAssertThrowsError(try NativePluginBundlePolicy.validate(fileName: "empty.zip", data: Data())) { error in
+      XCTAssertEqual(error as? NativePluginBundleError, .empty)
+    }
+    XCTAssertThrowsError(try NativePluginBundlePolicy.validate(fileName: "plugin.tools.ts", data: Data([1]))) { error in
+      XCTAssertEqual(error as? NativePluginBundleError, .unsupportedType)
+    }
+  }
+
   func testRejectsUnsafeOrOverlongFilenames() {
     for fileName in ["", "../escape.middleware.js", "folder\\escape.middleware.js", String(repeating: "a", count: 120) + ".middleware.js"] {
       XCTAssertThrowsError(try NativePluginFilePolicy.validateFilename(fileName))

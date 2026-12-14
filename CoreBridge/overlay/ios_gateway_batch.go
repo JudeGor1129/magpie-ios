@@ -10,10 +10,11 @@ func (s *Server) IOSGatewayPending() int {
 }
 
 type IOSGatewayBatch struct {
-	mu     sync.Mutex
-	ending <-chan struct{}
-	done   chan struct{}
-	ids    []int64
+	mu         sync.Mutex
+	ending     <-chan struct{}
+	done       chan struct{}
+	ids        []int64
+	continuous bool
 }
 
 func (b *IOSGatewayBatch) clearLocked() {
@@ -71,13 +72,26 @@ func (b *IOSGatewayBatch) Begin(current func() *Server) int {
 func (b *IOSGatewayBatch) Pending(current func() *Server) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(b.ids) == 0 {
+	if b.done == nil {
 		return 0
 	}
 	var s *Server = current()
 	if s == nil || s.streamsEnding() != b.ending {
 		b.clearLocked()
 		return 0
+	}
+	if b.continuous {
+		pending := s.IOSGatewayPending()
+		select {
+		case <-b.ending:
+			pending = 0
+		default:
+		}
+		if pending == 0 || current() != s {
+			b.clearLocked()
+			return 0
+		}
+		return pending
 	}
 	s.active.mu.Lock()
 	var remaining []int64 = b.ids[:0]
@@ -100,6 +114,20 @@ func (b *IOSGatewayBatch) Pending(current func() *Server) int {
 	default:
 		return len(remaining)
 	}
+}
+
+var iosGatewayBatch = IOSGatewayBatch{continuous: true}
+
+func IOSGatewayBeginBatch(current func() *Server) int {
+	return iosGatewayBatch.Begin(current)
+}
+
+func IOSGatewayBatchPending(current func() *Server) int {
+	return iosGatewayBatch.Pending(current)
+}
+
+func IOSGatewayEndBatch() {
+	iosGatewayBatch.End()
 }
 
 func (b *IOSGatewayBatch) End() {

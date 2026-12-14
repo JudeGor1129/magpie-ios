@@ -23,6 +23,10 @@ def apply(root: Path) -> None:
   wrapper: str = json.dumps((overlay / 'bun_compat.js').read_text(), ensure_ascii=False)
   (plugins / 'mobile_host.go').write_text((overlay / 'mobile_host.go').read_text() + '\nconst mobileWrapper = ' + wrapper + '\n')
   (plugins / 'mobile_hooks.go').write_text((overlay / 'mobile_hooks.go').read_text())
+  (plugins / 'mobile_provider.go').write_text((overlay / 'mobile_provider.go').read_text())
+  (plugins / 'mobile_provider_test.go').write_text((overlay / 'mobile_provider_test.go').read_text())
+  edit(plugins / 'providers.go', 'ctx.Err() == nil && (Running() || HasBun())', 'ctx.Err() == nil && (HasMobileBundle() || Running() || HasBun())')
+  edit(root / 'internal/provider/plugin_relist.go', '!plugin.Running() && !plugin.HasBun()', '!plugin.HasMobileBundle() && !plugin.Running() && !plugin.HasBun()')
   gateway: Path = plugins / 'gateway.go'
   edit(gateway, '\n\t"sync"\n', '\n')
   edit(gateway, '\n\t"context"\n', '\n')
@@ -32,6 +36,8 @@ def apply(root: Path) -> None:
   gateway.write_text(source[:source.index('// GatewaySignIn hands')])
   edit(plugins / 'agent.go', 'if Gateway(target) != "" {', 'if mobileFile(target) { return true }\n\tif Gateway(target) != "" {')
   edit(plugins / 'host.go', 'func Plugins(ctx context.Context) ([]Loaded, error) {', 'func Plugins(ctx context.Context) ([]Loaded, error) {\n\treturn mobilePlugins(ctx)', '\n}')
+  edit(plugins / 'host.go', 'func callWithTimeout(ctx context.Context, method string, params, out any, timeout time.Duration) error {', 'func callWithTimeout(ctx context.Context, method string, params, out any, timeout time.Duration) error {\n\treturn mobileCallWithTimeout(ctx, method, params, out, timeout)', '\n}')
+  edit(plugins / 'host.go', 'func Fetch(ctx context.Context, r FetchRequest) (*http.Response, error) {', 'func Fetch(ctx context.Context, r FetchRequest) (*http.Response, error) {\n\treturn mobileFetch(ctx, r)', '\n}')
   edit(plugins / 'tools.go', 'func RunTool(ctx context.Context, spec, name string, args json.RawMessage, agent string) (ToolAnswer, error) {', 'func RunTool(ctx context.Context, spec, name string, args json.RawMessage, agent string) (ToolAnswer, error) {\n\treturn mobileRunTool(ctx, spec, name, args, agent)', '\n}')
   for file, symbol in [('bun.go', 'Bun'), ('bunready.go', 'hostBun')]:
     sig: str = f'func {symbol}(ctx context.Context) (string, error) {{'
