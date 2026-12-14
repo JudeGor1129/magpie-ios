@@ -601,6 +601,10 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 	if err != nil {
 		return err
 	}
+	stagingRoot, err = filepath.EvalSymlinks(stagingRoot)
+	if err != nil {
+		return fmt.Errorf("无法规范化插件临时目录：%w", err)
+	}
 	localFiles := api.Plugin{Name: "ios-package-files", Setup: func(build api.PluginBuild) {
 		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			modulePath := args.Path
@@ -611,14 +615,18 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			if err != nil {
 				return api.OnLoadResult{}, errors.New("插件模块路径无效")
 			}
+			modulePath, err = filepath.EvalSymlinks(modulePath)
+			if err != nil {
+				return api.OnLoadResult{}, errors.New("插件模块路径无法规范化")
+			}
 			relative, err := filepath.Rel(stagingRoot, modulePath)
 			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-				return api.OnLoadResult{}, fmt.Errorf("插件解析路径越过包目录：path=%q root=%q relative=%q", modulePath, stagingRoot, relative)
+				return api.OnLoadResult{}, errors.New("插件解析路径越出包目录")
 			}
 			relative = filepath.ToSlash(filepath.Clean(relative))
 			contents, ok := bundle.files[relative]
 			if !ok {
-				return api.OnLoadResult{}, fmt.Errorf("插件解析到归档外文件：path=%q root=%q relative=%q", modulePath, stagingRoot, relative)
+				return api.OnLoadResult{}, errors.New("插件解析到归档外文件")
 			}
 			source := string(contents)
 			loader := api.LoaderJS
