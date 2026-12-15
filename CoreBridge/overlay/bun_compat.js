@@ -271,7 +271,100 @@ const http = Object.freeze({
 })
 const console = Object.freeze({log(){}, warn(){}, info(){}, error(){}, debug(){}})
 const structuredClone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+const mobilePath = Object.freeze({
+  sep:'/', delimiter:':',
+  isAbsolute: value => typeof value === 'string' && value.startsWith('/'),
+  normalize(value) {
+    if (typeof value !== 'string') throw new TypeError('path must be a string')
+    const absolute = value.startsWith('/'), parts = []
+    for (const piece of value.split('/')) {
+      if (!piece || piece === '.') continue
+      if (piece === '..') {
+        if (parts.length && parts[parts.length-1] !== '..') parts.pop()
+        else if (!absolute) parts.push(piece)
+      } else parts.push(piece)
+    }
+    return (absolute ? '/' : '') + parts.join('/') || '.'
+  },
+  join: (...values) => mobilePath.normalize(values.filter(v => v !== '').join('/')),
+  resolve: (...values) => mobilePath.normalize(values.reduce((path,part) => part.startsWith('/') ? part : path+'/'+part, '/data')),
+  dirname(value) {
+    const path = mobilePath.normalize(value), pos = path.lastIndexOf('/')
+    return pos < 0 ? '.' : path.slice(0,pos) || '/'
+  },
+  basename(value, suffix) {
+    const name = value.replace(/\/+$/,'').split('/').pop()
+    return suffix && name.endsWith(suffix) ? name.slice(0,-suffix.length) : name
+  },
+  extname(value) {
+    const name = mobilePath.basename(value), pos = name.lastIndexOf('.')
+    return pos > 0 ? name.slice(pos) : ''
+  },
+  get posix() { return mobilePath }
+})
+const mobileFileURL = value => {
+  const url = typeof value === 'string' ? new URL(value) : value
+  if (!url || url.protocol !== 'file:' || url.host || url.search || url.hash || /%2f|%5c/i.test(url.pathname)) throw new TypeError('Invalid plugin URL')
+  return decodeURIComponent(url.pathname)
+}
+const mobileSystem = Object.freeze({homedir:()=>'/data',tmpdir:()=>'/tmp',platform:()=> 'ios',arch:()=> 'arm64',EOL:'\n'})
+const mobileURLModule = Object.freeze({URL,URLSearchParams,fileURLToPath:mobileFileURL,pathToFileURL:value=>new URL('file://'+mobilePath.resolve(value).split('/').map(encodeURIComponent).join('/'))})
+const mobilePathError = code => Object.assign(new Error('Plugin filesystem: '+code),{code})
+const mobileFSPath = value => {
+  const input = typeof value === 'string' ? value : mobileFileURL(value)
+  if (!input || /[\\\0:]/.test(input) || input.split('/').includes('..')) throw mobilePathError('EACCES')
+  const path = mobilePath.resolve(input)
+  if (['/','/data','/package','/tmp'].includes(path)) return {path,dir:true}
+  if (path.startsWith('/package/')) return {path,resource:path.slice(9)}
+  if (!/^\/data\/[^./][^/]*$/.test(path)) throw mobilePathError('EACCES')
+  return {path,key:path.slice(6)}
+}
+const mobileFSStat = value => {
+  const f = mobileFSPath(value)
+  if (f.dir) return {isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false,size:0}
+  if (f.resource) {
+    const info = JSON.parse(mobileIO('packageStat', f.resource))
+    return {isFile:()=>info.file,isDirectory:()=>info.directory,isSymbolicLink:()=>false,size:info.size}
+  }
+  if (!mobileIO('exists',f.key)) throw mobilePathError('ENOENT')
+  return {isFile:()=>true,isDirectory:()=>false,isSymbolicLink:()=>false,size:Buffer.byteLength(mobileIO('read',f.key))}
+}
+const mobileFSEncoding = opts => String(typeof opts === 'string' ? opts : opts?.encoding || '').toLowerCase().replace('-','')
+const mobileFS = Object.freeze({
+  existsSync(value) { try { mobileFSStat(value); return true } catch { return false } },
+  statSync(value,opts) { try { return mobileFSStat(value) } catch (e) { if (opts?.throwIfNoEntry === false) return undefined; throw e } },
+  realpathSync(value) { mobileFSStat(value); return mobileFSPath(value).path },
+  readFileSync(value,opts) {
+    const f = mobileFSPath(value), enc = mobileFSEncoding(opts)
+    if (f.dir) throw mobilePathError('EISDIR')
+    if (enc && !['utf8','hex','base64','base64url'].includes(enc)) throw mobilePathError('EINVAL')
+    if (enc === 'utf8') return f.resource ? mobileIO('packageText',f.resource) : mobileIO('read',f.key)
+    const buf = f.resource ? Buffer.from(mobileIO('packageRead',f.resource),'hex') : Buffer.from(mobileIO('read',f.key))
+    return enc ? buf.toString(enc) : buf
+  },
+  writeFileSync(value,text,opts) {
+    const f = mobileFSPath(value), enc = mobileFSEncoding(opts)
+    if (!f.key) throw mobilePathError('EROFS')
+    if (typeof text !== 'string' || enc && enc !== 'utf8' || opts?.flag && opts.flag !== 'w') throw mobilePathError('EINVAL')
+    mobileIO('write',f.key,text)
+  },
+  get promises() { return mobileFSPromises }
+})
+const mobileFSPromises = Object.freeze({
+  readFile:async (...args)=>mobileFS.readFileSync(...args),
+  writeFile:async (...args)=>mobileFS.writeFileSync(...args),
+  stat:async (...args)=>mobileFS.statSync(...args),
+  realpath:async (...args)=>mobileFS.realpathSync(...args)
+})
+const process = Object.freeze({platform:'ios',arch:'arm64',cwd:()=>'/data',env:Object.freeze({})})
 const require = name => {
+  const core = name.startsWith('node:') ? name.slice(5) : name
+  if (core === 'fs') return mobileFS
+  if (core === 'fs/promises') return mobileFSPromises
+  if (core === 'path' || core === 'path/posix') return mobilePath
+  if (core === 'os') return mobileSystem
+  if (core === 'url') return mobileURLModule
+  if (core === 'buffer') return {Buffer}
   if (name === 'bun') return Bun
   if (name === '@opencode-ai/plugin') return {tool}
   if (name === '@opencode-ai/plugin/bun/node:crypto') return crypto

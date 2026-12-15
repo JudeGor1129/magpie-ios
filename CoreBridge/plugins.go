@@ -363,15 +363,15 @@ func resolveIOSPackageEntry(manifest map[string]json.RawMessage, files map[strin
 			return resolve(target)
 		}
 	}
+	if target := iosPackageString(manifest["main"]); target != "" {
+		return resolve(target)
+	}
 	if raw, exists := exports["."]; exists {
 		if target := iosPackageExportTarget(raw); target != "" {
 			return resolve(target)
 		}
 	}
 	if target := strings.TrimSpace(exportString); target != "" {
-		return resolve(target)
-	}
-	if target := iosPackageString(manifest["main"]); target != "" {
 		return resolve(target)
 	}
 	var metadata struct {
@@ -677,6 +677,10 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 			case ".css":
 				loader = api.LoaderCSS
 			}
+			source, err = plugin.IOSModuleSource(source, relative, loader)
+			if err != nil {
+				return api.OnLoadResult{}, err
+			}
 			return api.OnLoadResult{Contents: &source, Loader: loader, ResolveDir: filepath.Dir(modulePath)}, nil
 		})
 	}}
@@ -692,7 +696,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		Format:        api.FormatCommonJS,
 		Platform:      api.PlatformNeutral,
 		Target:        api.ES2020,
-		External:      []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"},
+		External:      plugin.IOSPluginModules(false),
 	})
 	if len(result.Errors) != 0 {
 		return fmt.Errorf("无法打包插件依赖：%s", strings.TrimSpace(result.Errors[0].Text))

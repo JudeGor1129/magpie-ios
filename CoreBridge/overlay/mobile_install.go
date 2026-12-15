@@ -1238,6 +1238,9 @@ func iosGitTarballFiles(data []byte) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
 		name := strings.TrimPrefix(header.Name, "./")
 		if header.Typeflag == tar.TypeDir {
 			name = strings.TrimRight(name, "/")
@@ -1301,14 +1304,14 @@ func iosNPMModuleEntry(manifest map[string]json.RawMessage, files map[string][]b
 	if value := iosNPMExport(exports["./server"]); value != "" {
 		return value
 	}
+	if value := iosNPMString(manifest["main"]); value != "" {
+		return value
+	}
 	if value := iosNPMExport(exports["."]); value != "" {
 		return value
 	}
 	if exported != "" {
 		return exported
-	}
-	if value := iosNPMString(manifest["main"]); value != "" {
-		return value
 	}
 	for _, file := range []string{"index.ts", "index.js", "index.mjs", "index.cjs"} {
 		if _, ok := files[file]; ok {
@@ -1368,6 +1371,30 @@ func iosNPMExport(raw json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+func IOSPluginModules(middleware bool) []string {
+	modules := []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"}
+	if !middleware {
+		for _, name := range []string{"fs", "fs/promises", "os", "path", "path/posix", "url", "buffer"} {
+			modules = append(modules, name, "node:"+name)
+		}
+	}
+	return modules
+}
+
+func IOSModuleSource(source, relative string, loader api.Loader) (string, error) {
+	if loader == api.LoaderJSON || loader == api.LoaderCSS || !(strings.Contains(source, "import.meta") || strings.Contains(source, "__dirname") || strings.Contains(source, "__filename")) {
+		return source, nil
+	}
+	file := "/package/" + relative
+	uri := (&url.URL{Scheme: "file", Path: file}).String()
+	quote := func(s string) string { data, _ := json.Marshal(s); return string(data) }
+	result := api.Transform(source, api.TransformOptions{Sourcefile: relative, Loader: loader, TsconfigRaw: "{}", Define: map[string]string{"import.meta.url": quote(uri), "import.meta.dirname": quote(path.Dir(file)), "import.meta.filename": quote(file), "__dirname": quote(path.Dir(file)), "__filename": quote(file)}})
+	if len(result.Errors) > 0 {
+		return "", fmt.Errorf("cannot prepare %s: %s", relative, result.Errors[0].Text)
+	}
+	return string(result.Code), nil
 }
 
 func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName string) error {
@@ -1450,6 +1477,12 @@ func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName st
 				loader = api.LoaderCSS
 			}
 			sourceText := string(content)
+			if !only {
+				sourceText, err = IOSModuleSource(sourceText, relative, loader)
+				if err != nil {
+					return api.OnLoadResult{}, err
+				}
+			}
 			return api.OnLoadResult{Contents: &sourceText, Loader: loader, ResolveDir: filepath.Dir(file)}, nil
 		})
 	}}
@@ -1464,7 +1497,7 @@ func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName st
 		Platform:      api.PlatformNeutral,
 		Target:        api.ES2020,
 		MainFields:    []string{"module", "main"},
-		External:      []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"},
+		External:      IOSPluginModules(only),
 		Plugins:       []api.Plugin{pluginFiles},
 	})
 	if len(result.Errors) != 0 {

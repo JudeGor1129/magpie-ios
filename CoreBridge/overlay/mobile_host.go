@@ -134,6 +134,7 @@ type mobileVM struct {
 	file            string
 	validationOnly  bool
 	validationFiles map[string]string
+	bundleRoot      string
 	providerIDs     map[string]struct{}
 	outcome         string
 	count           uint64
@@ -179,6 +180,32 @@ var mobileRSAKeys = struct {
 	byID map[string]mobileRSAKey
 }{byID: map[string]mobileRSAKey{}}
 
+func mobileBundleResource(vm *mobileVM, name string) (string, os.FileInfo, error) {
+	if vm.bundleRoot == "" || len(name) > 1024 || !filepath.IsLocal(name) || filepath.Clean(name) != name || strings.ContainsAny(name, "\\:\x00") {
+		return "", nil, errMobile
+	}
+	if name == "package.json" {
+		if _, err := os.Lstat(filepath.Join(vm.bundleRoot, "package.source.json")); err == nil {
+			name = "package.source.json"
+		}
+	}
+	current := vm.bundleRoot
+	info, err := os.Lstat(current)
+	if err != nil || !info.IsDir() {
+		return "", nil, errMobile
+	}
+	if name != "." {
+		for _, part := range strings.Split(name, "/") {
+			current = filepath.Join(current, part)
+			info, err = os.Lstat(current)
+			if err != nil || info.Mode()&os.ModeSymlink != 0 {
+				return "", nil, errMobile
+			}
+		}
+	}
+	return current, info, nil
+}
+
 var errMobile = errors.New("本机脚本执行失败，请检查插件接口、参数及支持的依赖")
 
 func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
@@ -201,6 +228,36 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 		return moejs.Undefined(), vm.ctx.Err()
 	}
 	switch op {
+	case "packageRead", "packageText", "packageStat":
+		target, info, err := mobileBundleResource(vm, stringAt(1))
+		if err != nil {
+			return moejs.Undefined(), err
+		}
+		switch op {
+		case "packageRead", "packageText":
+			if !info.Mode().IsRegular() || info.Size() > mobileLimit {
+				return moejs.Undefined(), errMobile
+			}
+			data, err := os.ReadFile(target)
+			if err != nil || len(data) > mobileLimit {
+				return moejs.Undefined(), errMobile
+			}
+			if op == "packageText" {
+				return moejs.String(string(data)), nil
+			}
+			return moejs.String(hex.EncodeToString(data)), nil
+		case "packageStat":
+			if !info.IsDir() && (!info.Mode().IsRegular() || info.Size() > mobileLimit) {
+				return moejs.Undefined(), errMobile
+			}
+			value, err := json.Marshal(map[string]any{"file": info.Mode().IsRegular(), "directory": info.IsDir(), "size": info.Size()})
+			if err != nil {
+				return moejs.Undefined(), errMobile
+			}
+			return moejs.String(string(value)), nil
+		default:
+			return moejs.Undefined(), errMobile
+		}
 	case "time":
 		return moejs.Int(time.Since(mobileStart).Nanoseconds()), nil
 	case "randomHex":
@@ -484,6 +541,16 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 }
 
 func mobileLoad(ctx context.Context, source, file string) (*mobileVM, error) {
+	root := ""
+	if file != "" {
+		if entry, ok := mobileProviderEntry(file); ok {
+			root = filepath.Dir(entry)
+		}
+	}
+	return mobileLoadScoped(ctx, source, file, root)
+}
+
+func mobileLoadScoped(ctx context.Context, source, file, root string) (*mobileVM, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -500,7 +567,7 @@ func mobileLoad(ctx context.Context, source, file string) (*mobileVM, error) {
 	if err != nil {
 		return nil, errMobile
 	}
-	vm := &mobileVM{rt: rt, loop: loop, entry: entry, file: file, ctx: ctx, validationOnly: file == "", validationFiles: make(map[string]string), outcome: "skipped"}
+	vm := &mobileVM{rt: rt, loop: loop, entry: entry, file: file, bundleRoot: root, ctx: ctx, validationOnly: file == "", validationFiles: make(map[string]string), outcome: "skipped"}
 	if err := rt.SetGlobal("mobileIO", moejs.NativeFunc(vm.io)); err != nil {
 		return nil, errMobile
 	}
@@ -510,7 +577,7 @@ func mobileLoad(ctx context.Context, source, file string) (*mobileVM, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("本机初始化失败，仅支持已适配的 bun、node:crypto、node:http 和 @opencode-ai/plugin 接口")
+		return nil, errors.New("本机插件初始化失败，请检查模块入口和所用的 Node 或 Bun 接口")
 	}
 	return vm, ctx.Err()
 }

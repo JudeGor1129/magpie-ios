@@ -251,7 +251,7 @@ func ValidateIOSPluginBundle(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	vm, err := mobileLoad(ctx, string(data), "")
+	vm, err := mobileLoadScoped(ctx, string(data), "", filepath.Dir(entry))
 	if err != nil {
 		return err
 	}
