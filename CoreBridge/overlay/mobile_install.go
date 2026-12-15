@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yetone/magpie/internal/lazyre"
 	"io"
 	"maps"
 	"net/http"
@@ -20,7 +21,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,11 +41,11 @@ const iosNPMFileLimit = 2048
 const iosNPMDependencyLimit = 128
 const iosNPMDepthLimit = 20
 
-var iosNPMRangePart = regexp.MustCompile(`^(\^|~|>=|<=|!=|>|<|=)?\s*((?:[0-9]+|[xX*])(?:\.(?:[0-9]+|[xX*])){0,2}(?:-[0-9A-Za-z.-]+)?)$`)
-var iosNPMNumeric = regexp.MustCompile(`^[0-9]+$`)
-var iosGitRepoPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-var iosGitRefPart = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
-var iosGitCommit = regexp.MustCompile(`(?i)^[0-9a-f]{40,64}$`)
+var iosNPMRangePart = lazyre.New(`^(\^|~|>=|<=|!=|>|<|=)?\s*((?:[0-9]+|[xX*])(?:\.(?:[0-9]+|[xX*])){0,2}(?:-[0-9A-Za-z.-]+)?)$`)
+var iosNPMNumeric = lazyre.New(`^[0-9]+$`)
+var iosGitRepoPart = lazyre.New(`^[A-Za-z0-9_.-]+$`)
+var iosGitRefPart = lazyre.New(`^[A-Za-z0-9._/-]+$`)
+var iosGitCommit = lazyre.New(`(?i)^[0-9a-f]{40,64}$`)
 var iosNPMRegistryMu sync.Mutex
 var iosNPMInstallMu sync.Mutex
 var iosNPMInstaller func(context.Context, string) (string, string, error)
