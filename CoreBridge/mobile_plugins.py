@@ -29,6 +29,7 @@ def apply(root: Path) -> None:
   (plugins / 'mobile_runtime_test.go').write_text((overlay / 'mobile_runtime_test.go').read_text())
   (plugins / 'mobile_install_test.go').write_text((overlay / 'mobile_install_test.go').read_text())
   (plugins / 'mobile_git_test.go').write_text((overlay / 'mobile_git_test.go').read_text())
+  (plugins / 'mobile_discovery_test.go').write_text((overlay / 'mobile_discovery_test.go').read_text())
   (gui / 'mobile_market_gui_test.go').write_text((overlay / 'mobile_market_gui_test.go').read_text())
   edit(plugins / 'providers.go', 'ctx.Err() == nil && (Running() || HasBun())', 'ctx.Err() == nil && (HasMobileBundle() || Running() || HasBun())')
   edit(root / 'internal/provider/plugin_relist.go', '!plugin.Running() && !plugin.HasBun()', '!plugin.HasMobileBundle() && !plugin.Running() && !plugin.HasBun()')

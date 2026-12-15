@@ -17,6 +17,10 @@ fi
 [[ "$(bun --version)" == "$bun_version" ]]
 export MAGPIE_TEST_MIDDLEWARE_TGZ="$RUNNER_TEMP/middleware-param-override-0.1.0.tgz"
 curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_MIDDLEWARE_TGZ" 'https://registry.npmjs.org/@magpie-community/middleware-param-override/-/middleware-param-override-0.1.0.tgz'
+export MAGPIE_TEST_ZEN_TGZ="$RUNNER_TEMP/opencode-zen-free-auth-0.1.35.tgz"
+export MAGPIE_TEST_GITHUB_TGZ="$RUNNER_TEMP/is-number-98e8ff1.tgz"
+curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_ZEN_TGZ" 'https://registry.npmjs.org/@magpie-community/opencode-zen-free-auth/-/opencode-zen-free-auth-0.1.35.tgz'
+curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_GITHUB_TGZ" 'https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139'
 test_failure=0
 (
   cd build/core/source
@@ -85,6 +89,10 @@ required: set[str] = {
   'TestIOSNPMVerifiesRegistryIntegrity',
   'TestIOSNPMBundleDigestIncludesPackageIdentity',
   'TestIOSGitHubSpecParser',
+  'TestIOSGitHubPAXGlobalHeader',
+  'TestIOSGitHubRealArchive',
+  'TestIOSNPMNodeFSBundle',
+  'TestIOSNPMZenFreeDiscovery',
   'TestIOSGitHubArchiveStripsSingleRoot',
   'TestIOSGitHubArchiveRejectsSymlinks',
   'TestIOSGitHubPackageNameResolvesRegisteredBundle',
