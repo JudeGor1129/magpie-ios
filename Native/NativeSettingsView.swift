@@ -24,13 +24,17 @@ struct NativeSettingsScreen: View {
             .accessibilityLabel("状态")
             .accessibilityValue(model.localState.title)
             .accessibilityIdentifier("magpie.status")
-          Toggle("后台继续处理", isOn: $model.backgroundGraceEnabled)
+          Toggle("允许后台完成操作", isOn: $model.backgroundGraceEnabled)
             .accessibilityIdentifier("magpie.settings.backgroundGrace")
           Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
             .accessibilityIdentifier("magpie.settings.keepAwake")
-          NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
-          Text("后台请求空闲时音频与定位保持关闭。仅当锁屏时已有请求且你打开相应选项，系统才会尝试运行它们；这些方式会增加耗电，iOS 仍可能暂停服务。")
+          Text("本机服务在空闲时保持监听。iOS 挂起应用后，新的连接无法唤醒服务。")
             .font(.footnote).foregroundStyle(.secondary)
+          DisclosureGroup("音频与定位选项") {
+            NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+            Text("默认关闭。手动开启后，服务运行期间持续使用相应资源，会增加耗电。iOS 仍可能暂停应用。")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
           NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
         }
         localProxy

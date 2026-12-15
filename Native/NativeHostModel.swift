@@ -167,18 +167,14 @@ final class NativeHostModel: ObservableObject {
   let webShare = NativeWebShareModel()
   let gatewayContinuation: NativeGatewayContinuation = NativeGatewayContinuation()
   let backgroundSupport: NativeBackgroundSupport = NativeBackgroundSupport()
-  private var graceWatch: Task<Void, Never>?
   private var gatewayEvents: AnyCancellable?
   private static let workNotification: Notification.Name = Notification.Name("MagpieLocalWorkChanged")
 
   private func observeGateway() {
     gatewayEvents = NotificationCenter.default.publisher(for: Self.workNotification).sink { [weak self] _ in
       Task { @MainActor [weak self] in
-        guard let self, self.localState == .running else { return }
+        guard let self, self.gatewayContinuation.batch != nil else { return }
         self.gatewayContinuation.refreshPending()
-        self.syncSupport()
-        if self.appActivity == .background { self.beginBackgroundGraceIfNeeded(for: .localWork) }
-        self.endBackgroundGraceIfLocalWorkIsComplete()
       }
     }
     MagpieObserveGatewayWork {
@@ -192,7 +188,6 @@ final class NativeHostModel: ObservableObject {
     let enabled: Bool = !isUITest && backgroundGraceEnabled && localState == .running
     backgroundSupport.setEnabled(enabled)
     gatewayContinuation.configure(enabled: enabled, foreground: sceneIsActive && appActivity == .foreground)
-    backgroundSupport.setWorkActive(enabled && MagpieGatewayPending() > 0 && !gatewayContinuation.accepted)
   }
   private var keyRequest: Int = 0
   private let credentialVault = NativeCredentialVault()
@@ -225,7 +220,7 @@ final class NativeHostModel: ObservableObject {
     isUITest = testing
     NativeBackgroundSupport.migrateDefaults(.standard)
     backgroundGraceEnabled = !testing && (UserDefaults.standard.object(forKey: "backgroundGraceEnabled") as? Bool ?? true)
-    keepScreenAwakeForLocalService = !testing && (UserDefaults.standard.object(forKey: "keepScreenAwakeForLocalService") as? Bool ?? true)
+    keepScreenAwakeForLocalService = !testing && (UserDefaults.standard.object(forKey: "keepScreenAwakeForLocalService") as? Bool ?? false)
     let fileManager: FileManager = FileManager.default
     let baseURL: URL
     if testing {
@@ -240,10 +235,6 @@ final class NativeHostModel: ObservableObject {
     let connectionRepository: NativeConnectionRepository = NativeConnectionRepository(rootURL: baseURL)
     repository = connectionRepository
     remoteConnections = testing ? [] : connectionRepository.load()
-    gatewayContinuation.onAcceptanceChange = { [weak self] _ in
-      self?.syncSupport()
-      self?.endBackgroundGraceIfLocalWorkIsComplete()
-    }
     if !testing { observeGateway() }
     webShare.onConfigurationFinished = { [weak self] in
       self?.endBackgroundGraceIfLocalWorkIsComplete()
@@ -253,8 +244,8 @@ final class NativeHostModel: ObservableObject {
   var foregroundNotice: String? {
     guard localState == .running else { return nil }
     return backgroundGraceEnabled
-      ? "后台按实际请求处理。系统锁屏任务需手动开启，iOS 仍可能暂停服务。"
-      : "后台保活已关闭；本机服务仅保证前台运行。"
+      ? "本机服务保持监听，空闲时不会主动停止。iOS 挂起应用后无法接收新请求。"
+      : "后台任务已关闭。iOS 挂起应用后无法接收新请求。"
   }
 
   var currentPageStatus: String {
@@ -347,6 +338,7 @@ final class NativeHostModel: ObservableObject {
       sceneIsActive = true
       appActivity = .foreground
       syncSupport()
+      backgroundSupport.resumeIfNeeded()
       endBackgroundGrace()
       backgroundAttemptedThisActivation = false
       if recoveryRevision == pageReloadRevision { reloadPage() }
@@ -397,9 +389,7 @@ final class NativeHostModel: ObservableObject {
       pageIsLocal: !pageIsRemote,
       pageIsLoading: pageIsLoading,
       configurationWriteActive: isConfiguringLocalGateway || webShare.isConfiguring,
-      pluginImportActive: isImportingLocalPlugin,
-      sharedWebRequestActive: MagpieWebShareBusy() != 0,
-      gatewayRequestActive: MagpieGatewayPending() > 0 && !gatewayContinuation.accepted
+      pluginImportActive: isImportingLocalPlugin
     )
   }
 
@@ -419,7 +409,7 @@ final class NativeHostModel: ObservableObject {
     guard canBegin, !backgroundExecution.isActive, let generation = backgroundExecution.begin() else { return }
     backgroundAttemptedThisActivation = true
     backgroundExecutionPurpose = purpose
-    let identifier = UIApplication.shared.beginBackgroundTask(withName: purpose == .localWork ? "Magpie local request" : "Magpie browser handoff") { [weak self] in
+    let identifier = UIApplication.shared.beginBackgroundTask(withName: purpose == .localWork ? "Magpie local changes" : "Magpie browser handoff") { [weak self] in
       Task { @MainActor [weak self] in
         self?.expireBackgroundGrace(generation: generation)
       }
@@ -431,22 +421,10 @@ final class NativeHostModel: ObservableObject {
       return
     }
     backgroundTaskIdentifier = identifier
-    graceWatch?.cancel()
-    graceWatch = Task { @MainActor [weak self] in
-      while !Task.isCancelled {
-        guard let self, self.backgroundExecution.activeGeneration == generation else { return }
-        self.endBackgroundGraceIfLocalWorkIsComplete()
-        guard self.backgroundExecution.activeGeneration == generation else { return }
-        let remaining: TimeInterval? = NativeLifecyclePolicy.graceRemaining(system: UIApplication.shared.backgroundTimeRemaining)
-        let delay: TimeInterval = remaining.map { min(10, max(1, $0)) } ?? 10
-        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-      }
-    }
   }
 
   private func expireBackgroundGrace(generation: Int) {
     guard finishBackgroundGrace(generation: generation) else { return }
-    syncSupport()
     if hasPendingLocalWork && !gatewayContinuation.accepted {
       gatewayContinuation.reportLimitedTimeEnded()
     }
@@ -466,8 +444,6 @@ final class NativeHostModel: ObservableObject {
 
   private func finishBackgroundGrace(generation: Int) -> Bool {
     guard backgroundExecution.finish(generation: generation) else { return false }
-    graceWatch?.cancel()
-    graceWatch = nil
     let identifier = backgroundTaskIdentifier
     backgroundTaskIdentifier = .invalid
     backgroundExecutionPurpose = nil

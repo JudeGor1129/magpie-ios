@@ -12,7 +12,6 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   private var player: AVAudioPlayer?
   private var manager: CLLocationManager?
   private var enabled: Bool = false
-  private var workActive: Bool = false
   private var interrupted: Bool = false
   private var sessionActive: Bool = false
   private var tracking: Bool = false
@@ -26,6 +25,11 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     if !defaults.bool(forKey: "magpie.background.manualOnly.v207") {
       defaults.set(false, forKey: "magpie.background.gateway")
       defaults.set(true, forKey: "magpie.background.manualOnly.v207")
+    }
+    if !defaults.bool(forKey: "magpie.background.serviceOptions.v208") {
+      defaults.set(false, forKey: "magpie.background.audio")
+      defaults.set(false, forKey: "magpie.background.location")
+      defaults.set(true, forKey: "magpie.background.serviceOptions.v208")
     }
     let migrationKey: String = "magpie.background.defaultsMigrated"
     if !defaults.bool(forKey: migrationKey) {
@@ -61,10 +65,10 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   func setEnabled(_ value: Bool) {
     guard enabled != value else { return }
     enabled = value
-    if value {
-      syncResources()
+    if enabled {
+      if audio { syncAudio() }
+      if location { syncLocation(prompt: false) }
     } else {
-      workActive = false
       releaseAudio()
       stopLocation()
       audioStatus = ""
@@ -72,24 +76,9 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     }
   }
 
-  func setWorkActive(_ value: Bool) {
-    guard workActive != value else { return }
-    workActive = value
-    syncResources()
-  }
-
-  private func syncResources() {
-    guard enabled && workActive else {
-      releaseAudio()
-      stopLocation()
-      if enabled {
-        audioStatus = "请求空闲，音频和定位已暂停"
-        locationStatus = "请求空闲，定位已暂停"
-      }
-      return
-    }
-    syncAudio()
-    syncLocation(prompt: true)
+  func resumeIfNeeded() {
+    guard enabled, location, !tracking, isApplicationActive() else { return }
+    syncLocation(prompt: false)
   }
 
   func setAudio(_ value: Bool) {
@@ -97,14 +86,14 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
     audio = value
     defaults.set(value, forKey: "magpie.background.audio")
     interrupted = false
-    if workActive { syncAudio() } else { releaseAudio(); audioStatus = "请求空闲，音频已暂停" }
+    syncAudio()
   }
 
   func setLocation(_ value: Bool) {
     guard !value || enabled else { return }
     location = value
     defaults.set(value, forKey: "magpie.background.location")
-    if workActive { syncLocation(prompt: value) } else { stopLocation(); locationStatus = "请求空闲，定位已暂停" }
+    syncLocation(prompt: value)
   }
 
   nonisolated static func silentTrack() -> Data {
@@ -130,7 +119,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   }
 
   private func syncAudio() {
-    guard enabled && workActive, audio else { releaseAudio(); audioStatus = enabled ? "请求空闲，音频已暂停" : ""; return }
+    guard enabled, audio else { releaseAudio(); audioStatus = ""; return }
     guard !interrupted, player?.isPlaying != true else { return }
     let session: AVAudioSession = .sharedInstance()
     do {
@@ -187,7 +176,7 @@ final class NativeBackgroundSupport: NSObject, ObservableObject, CLLocationManag
   }
 
   private func syncLocation(prompt: Bool) {
-    guard enabled && workActive, location else { stopLocation(); locationStatus = enabled ? "请求空闲，定位已暂停" : ""; return }
+    guard enabled, location else { stopLocation(); locationStatus = ""; return }
     let source: CLLocationManager = manager ?? makeLocationManager()
     if manager == nil {
       manager = source
@@ -274,7 +263,7 @@ struct NativeBackgroundOptions: View {
 
   var body: some View {
     Toggle(isOn: Binding(get: { enabled && service.audio }, set: service.setAudio)) {
-      Label("静音播放保活", systemImage: "speaker.slash")
+      Label("静音循环播放", systemImage: "speaker.slash")
     }
     .disabled(!enabled)
     .accessibilityIdentifier("magpie.settings.silentAudio")
@@ -282,7 +271,7 @@ struct NativeBackgroundOptions: View {
       Text(service.audioStatus).font(.footnote).foregroundStyle(.secondary)
     }
     Toggle(isOn: Binding(get: { enabled && service.location }, set: service.setLocation)) {
-      Label("定位保活", systemImage: "location")
+      Label("持续低精度定位", systemImage: "location")
     }
     .disabled(!enabled)
     .accessibilityIdentifier("magpie.settings.location")

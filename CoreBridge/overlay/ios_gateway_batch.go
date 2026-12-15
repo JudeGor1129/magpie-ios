@@ -1,8 +1,17 @@
 package gateway
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 var IOSWorkChanged = func() {}
+
+func iosBatchWorkChanged(s *Server) {
+	if iosGatewayBatch.observed.Load() == s {
+		IOSWorkChanged()
+	}
+}
 
 func (s *Server) IOSGatewayPending() int {
 	if s == nil {
@@ -12,6 +21,7 @@ func (s *Server) IOSGatewayPending() int {
 }
 
 type IOSGatewayBatch struct {
+	observed   atomic.Pointer[Server]
 	mu         sync.Mutex
 	ending     <-chan struct{}
 	done       chan struct{}
@@ -20,6 +30,7 @@ type IOSGatewayBatch struct {
 }
 
 func (b *IOSGatewayBatch) clearLocked() {
+	b.observed.Store(nil)
 	if b.done != nil {
 		close(b.done)
 	}
@@ -67,6 +78,7 @@ func (b *IOSGatewayBatch) Begin(current func() *Server) int {
 	b.ids = ids
 	b.ending = ending
 	b.done = make(chan struct{})
+	b.observed.Store(s)
 	go b.watch(ending, b.done)
 	return len(ids)
 }

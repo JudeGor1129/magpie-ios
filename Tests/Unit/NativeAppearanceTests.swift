@@ -66,10 +66,12 @@ final class NativeAppearanceTests: XCTestCase {
     XCTAssertEqual(batch.finished, 3)
   }
 
-  func testOnlyActiveGatewayWorkQualifiesForGrace() {
-    for isRunning: Bool in [true, false] {
-      let eligible: Bool = NativeLifecyclePolicy.hasPendingLocalWork(localServiceIsRunning: isRunning, pageIsLocal: false, pageIsLoading: false, configurationWriteActive: false, pluginImportActive: false, sharedWebRequestActive: false, gatewayRequestActive: true)
-      XCTAssertEqual(eligible, isRunning)
+  func testPageLoadingOnlyQualifiesForLocalForegroundHandoff() {
+    for local: Bool in [true, false] {
+      for loading: Bool in [true, false] {
+        let eligible: Bool = NativeLifecyclePolicy.hasPendingLocalWork(localServiceIsRunning: true, pageIsLocal: local, pageIsLoading: loading, configurationWriteActive: false, pluginImportActive: false)
+        XCTAssertEqual(eligible, local && loading)
+      }
     }
   }
 }

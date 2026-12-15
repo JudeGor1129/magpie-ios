@@ -33,11 +33,6 @@ enum NativeForegroundPageAction: Equatable {
 }
 
 enum NativeLifecyclePolicy {
-  static func graceRemaining(system: TimeInterval) -> TimeInterval? {
-    guard system.isFinite, system < TimeInterval.greatestFiniteMagnitude else { return nil }
-    return max(0, system - 1.5)
-  }
-
   static func shouldStartGatewayContinuation(userRequested: Bool, systemTaskAllowed: Bool, hasPendingGatewayWork: Bool) -> Bool {
     userRequested && systemTaskAllowed && hasPendingGatewayWork
   }
@@ -68,12 +63,10 @@ enum NativeLifecyclePolicy {
     pageIsLocal: Bool,
     pageIsLoading: Bool,
     configurationWriteActive: Bool,
-    pluginImportActive: Bool,
-    sharedWebRequestActive: Bool,
-    gatewayRequestActive: Bool = false
+    pluginImportActive: Bool
   ) -> Bool {
     guard localServiceIsRunning else { return false }
-    return configurationWriteActive || pluginImportActive || sharedWebRequestActive || gatewayRequestActive || pageIsLocal && pageIsLoading
+    return configurationWriteActive || pluginImportActive || pageIsLocal && pageIsLoading
   }
 
   static func foregroundPageAction(currentPageExists: Bool, localPageCanBeRestored: Bool) -> NativeForegroundPageAction {

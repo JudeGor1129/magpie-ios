@@ -90,8 +90,7 @@ def prepare(source: Path | None) -> None:
   condition: str
   for path, condition in (excluded | fallbacks).items():
     retag(path, condition)
-  replace("internal/gateway/busy.go", '\t\ts.inFlight.Add(1)\n\t\tr, done := s.active.add(r)', '\t\ts.inFlight.Add(1)\n\t\tr, done := s.active.add(r)\n\t\tIOSWorkChanged()')
-  replace("internal/gateway/busy.go", '\t\t\t\ts.armRelease(s.idle.restFor())\n\t\t\t}', '\t\t\t\ts.armRelease(s.idle.restFor())\n\t\t\t}\n\t\t\tIOSWorkChanged()')
+  replace("internal/gateway/busy.go", '\t\t\t\ts.armRelease(s.idle.restFor())\n\t\t\t}', '\t\t\t\ts.armRelease(s.idle.restFor())\n\t\t\t}\n\t\t\tiosBatchWorkChanged(s)')
   write("internal/gateway/ios_mobile.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway.go").read_text())
   write("internal/gateway/ios_gateway_batch.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch.go").read_text())
   write("internal/gateway/ios_gateway_batch_test.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch_test.go").read_text())

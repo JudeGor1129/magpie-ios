@@ -138,13 +138,56 @@ func TestIOSGatewayRequestEvents(t *testing.T) {
 	defer func() { IOSWorkChanged = previous }()
 	var events []int
 	IOSWorkChanged = func() { events = append(events, s.IOSGatewayPending()) }
+	defer IOSGatewayEndBatch()
 	first := iosHoldGatewayRequest(t, &s)
 	second := iosHoldGatewayRequest(t, &s)
+	if len(events) != 0 {
+		t.Fatalf("unsolicited gateway events: %v", events)
+	}
+	if IOSGatewayBeginBatch(func() *Server { return &s }) != 2 {
+		t.Fatal("expected a manual batch")
+	}
+	var other Server
+	t.Cleanup(other.idle.stop)
+	iosHoldGatewayRequest(t, &other)()
+	if len(events) != 0 {
+		t.Fatalf("notified for a different gateway: %v", events)
+	}
 	first()
 	second()
+	IOSGatewayEndBatch()
+	iosHoldGatewayRequest(t, &s)()
 	plain := s.counted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	plain.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/health", nil))
-	if len(events) != 4 || events[0] != 1 || events[1] != 2 || events[2] != 1 || events[3] != 0 {
+	if len(events) != 2 || events[0] != 1 || events[1] != 0 {
 		t.Fatalf("gateway events = %v", events)
+	}
+}
+
+func TestIOSGatewayIdleWithoutBackgroundCallbacks(t *testing.T) {
+	var s Server
+	t.Cleanup(s.idle.stop)
+	previous := IOSWorkChanged
+	defer func() { IOSWorkChanged = previous }()
+	calls := 0
+	IOSWorkChanged = func() { calls++ }
+	current := func() *Server { return &s }
+	if IOSGatewayBeginBatch(current) != 0 {
+		t.Fatal("empty batch was accepted")
+	}
+	for i := 0; i < 25; i++ {
+		iosHoldGatewayRequest(t, &s)()
+	}
+	if calls != 0 || s.IOSGatewayPending() != 0 {
+		t.Fatalf("idle callbacks: %d pending: %d", calls, s.IOSGatewayPending())
+	}
+	done := iosHoldGatewayRequest(t, &s)
+	if IOSGatewayBeginBatch(current) != 1 {
+		t.Fatal("manual batch did not begin")
+	}
+	IOSGatewayEndBatch()
+	done()
+	if calls != 0 {
+		t.Fatalf("callbacks after cancellation: %d", calls)
 	}
 }

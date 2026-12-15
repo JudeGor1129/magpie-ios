@@ -117,31 +117,15 @@ final class NativeLifecycleTests: XCTestCase {
     XCTAssertFalse(window.isActive)
   }
 
-  func testSharedWebRequestCountsAsPendingLocalWorkWithoutPolling() {
-    XCTAssertTrue(NativeLifecyclePolicy.hasPendingLocalWork(
-      localServiceIsRunning: true,
-      pageIsLocal: false,
-      pageIsLoading: false,
-      configurationWriteActive: false,
-      pluginImportActive: false,
-      sharedWebRequestActive: true
-    ))
-    XCTAssertFalse(NativeLifecyclePolicy.hasPendingLocalWork(
-      localServiceIsRunning: true,
-      pageIsLocal: false,
-      pageIsLoading: false,
-      configurationWriteActive: false,
-      pluginImportActive: false,
-      sharedWebRequestActive: false
-    ))
-    XCTAssertFalse(NativeLifecyclePolicy.hasPendingLocalWork(
-      localServiceIsRunning: false,
-      pageIsLocal: true,
-      pageIsLoading: true,
-      configurationWriteActive: true,
-      pluginImportActive: true,
-      sharedWebRequestActive: true
-    ))
+  func testBackgroundCompletionRequiresLocalOperation() {
+    for running: Bool in [true, false] {
+      for configuration: Bool in [true, false] {
+        for importing: Bool in [true, false] {
+          let pending: Bool = NativeLifecyclePolicy.hasPendingLocalWork(localServiceIsRunning: running, pageIsLocal: false, pageIsLoading: false, configurationWriteActive: configuration, pluginImportActive: importing)
+          XCTAssertEqual(pending, running && (configuration || importing))
+        }
+      }
+    }
   }
 
   func testForegroundRecoveryPreservesAnExistingPage() {
@@ -182,10 +166,13 @@ final class NativeLifecycleTests: XCTestCase {
     ))
   }
 
-  func testSystemBudgetDoesNotInventUnknownExpiration() throws {
-    XCTAssertEqual(try XCTUnwrap(NativeLifecyclePolicy.graceRemaining(system: 75)), 73.5)
-    XCTAssertEqual(try XCTUnwrap(NativeLifecyclePolicy.graceRemaining(system: 1)), 0)
-    XCTAssertNil(NativeLifecyclePolicy.graceRemaining(system: .greatestFiniteMagnitude))
-    XCTAssertNil(NativeLifecyclePolicy.graceRemaining(system: .infinity))
+  func testBackgroundWindowEndsOnlyWhenCompletedOrExpired() throws {
+    var window: NativeBackgroundExecutionWindow = NativeBackgroundExecutionWindow()
+    let generation: Int = try XCTUnwrap(window.begin())
+    XCTAssertTrue(window.isActive)
+    XCTAssertFalse(window.finish(generation: generation + 1))
+    XCTAssertTrue(window.isActive)
+    XCTAssertTrue(window.finish(generation: generation))
+    XCTAssertFalse(window.isActive)
   }
 }

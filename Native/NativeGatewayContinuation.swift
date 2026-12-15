@@ -25,19 +25,15 @@ final class NativeGatewayContinuation: ObservableObject {
   @Published private(set) var batch: NativeGatewayProgress?
   @Published private(set) var accepted: Bool = false
   @Published private(set) var allowsSystemTask: Bool = false
-  var onAcceptanceChange: ((Bool) -> Void)?
   private var task: BGTask?
-  @Published private(set) var pendingRequests: Int = 0
 
   func refreshPending() {
-    let count: Int = max(0, Int(MagpieGatewayPending()))
-    if pendingRequests != count { pendingRequests = count }
     if #available(iOS 26.0, *), identifier != nil { update() }
   }
 
   func reportLimitedTimeEnded() {
     guard identifier == nil else { return }
-    status = "系统给本次任务的额外时间已用完。网关仍按实际请求计数。"
+    status = "本次操作的后台时间已用完。请返回应用查看结果。"
   }
   private var identifier: String?
   private var featureEnabled: Bool = false
@@ -53,8 +49,6 @@ final class NativeGatewayContinuation: ObservableObject {
   func configure(enabled: Bool, foreground: Bool) {
     featureEnabled = enabled
     isForeground = enabled && foreground
-    let count: Int = enabled ? Int(MagpieGatewayPending()) : 0
-    if pendingRequests != count { pendingRequests = count }
     if !enabled {
       if identifier != nil {
         finish(success: false, message: "后台继续处理已关闭。")
@@ -62,7 +56,7 @@ final class NativeGatewayContinuation: ObservableObject {
         status = "本机服务未运行或后台处理已关闭。"
       }
     } else if identifier == nil {
-      status = allowsSystemTask ? "当前请求可手动提交给系统继续处理。" : "系统锁屏任务已关闭；空闲时不会创建 Live Activity。"
+      status = allowsSystemTask ? "可手动提交正在处理的模型请求。" : "系统锁屏任务已关闭；空闲时不会创建 Live Activity。"
     }
   }
 
@@ -78,7 +72,7 @@ final class NativeGatewayContinuation: ObservableObject {
   }
 
   var canRequestContinuation: Bool {
-    allowsSystemTask && featureEnabled && isForeground && identifier == nil && MagpieGatewayPending() > 0
+    allowsSystemTask && featureEnabled && isForeground && identifier == nil
   }
 
   func requestContinuation() {
@@ -157,7 +151,6 @@ final class NativeGatewayContinuation: ObservableObject {
     work.progress.totalUnitCount = Int64(batch?.total ?? 0)
     work.progress.completedUnitCount = Int64(batch?.finished ?? 0)
     accepted = true
-    onAcceptanceChange?(true)
     status = "iOS 已接收当前请求，可以锁屏；系统可能提前结束。"
     update()
   }
@@ -191,7 +184,6 @@ final class NativeGatewayContinuation: ObservableObject {
     MagpieGatewayEndBatch()
     batch = nil
     accepted = false
-    onAcceptanceChange?(false)
     status = message
   }
 }
@@ -202,8 +194,6 @@ struct NativeGatewayContinuationRow: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      LabeledContent("进行中的网关请求", value: String(continuation.pendingRequests))
-        .accessibilityIdentifier("magpie.settings.pendingRequests")
       Toggle("允许按需创建系统锁屏任务", isOn: Binding(get: { continuation.allowsSystemTask }, set: continuation.setAllowsSystemTask))
         .disabled(!enabled)
         .accessibilityIdentifier("magpie.settings.autoGatewayContinuation")
@@ -225,7 +215,7 @@ struct NativeGatewayContinuationRow: View {
       if !continuation.status.isEmpty {
         Text(continuation.status).font(.footnote).accessibilityIdentifier("magpie.settings.continueStatus")
       }
-      Text("iOS 26 仅在你允许并点按按钮后提交当前请求；系统 Live Activity 会出现在灵动岛，系统可能拒绝或提前结束。空闲时不创建任务。iOS 17–25 仅能尝试有限后台时间。")
+      Text("点按后才检查当前模型请求。iOS 26 会显示实时活动，系统可能拒绝或提前结束任务。")
         .font(.footnote)
         .foregroundStyle(.secondary)
     }
