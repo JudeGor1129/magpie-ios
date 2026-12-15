@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -277,6 +278,37 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 	case "rsaForget":
 		mobileRSAForget(stringAt(1))
 		return moejs.Bool(true), nil
+	case "parseURL":
+		target, err := url.Parse(stringAt(1))
+		if err != nil {
+			return moejs.Undefined(), errMobile
+		}
+		if base := stringAt(2); base != "" {
+			parent, err := url.Parse(base)
+			if err != nil || !parent.IsAbs() {
+				return moejs.Undefined(), errMobile
+			}
+			target = parent.ResolveReference(target)
+		}
+		if !target.IsAbs() {
+			return moejs.Undefined(), errMobile
+		}
+		if target.Host != "" && target.Path == "" {
+			target.Path = "/"
+		}
+		origin := "null"
+		if target.Host != "" {
+			origin = target.Scheme + "://" + target.Host
+		}
+		query := target.RawQuery
+		target.RawQuery, target.ForceQuery = "", false
+		fragment := target.EscapedFragment()
+		target.Fragment, target.RawFragment = "", ""
+		raw, err := json.Marshal(map[string]string{"prefix": target.String(), "origin": origin, "protocol": target.Scheme + ":", "hostname": target.Hostname(), "host": target.Host, "port": target.Port(), "pathname": target.EscapedPath(), "query": query, "fragment": fragment})
+		if err != nil {
+			return moejs.Undefined(), errMobile
+		}
+		return moejs.String(string(raw)), nil
 	case "httpListen":
 		if vm.validationOnly {
 			return moejs.Undefined(), errMobile
@@ -613,21 +645,25 @@ func (s *mobileHTTPServer) ServeHTTP(writer http.ResponseWriter, request *http.R
 		http.Error(writer, "callback unavailable", http.StatusGatewayTimeout)
 		return
 	}
+	var reply mobileHTTPReply
 	select {
-	case reply := <-waiting:
-		for key, value := range reply.Headers {
-			writer.Header().Set(key, value)
-		}
-		if reply.Status < 100 || reply.Status > 599 {
-			reply.Status = http.StatusOK
-		}
-		writer.WriteHeader(reply.Status)
-		_, _ = io.WriteString(writer, reply.Body)
+	case reply = <-waiting:
 	case <-s.closed:
-		http.Error(writer, "server closed", http.StatusServiceUnavailable)
+		select {
+		case reply = <-waiting:
+		default:
+			http.Error(writer, "server closed", http.StatusServiceUnavailable)
+			return
+		}
 	case <-time.After(120 * time.Second):
 		http.Error(writer, "callback timed out", http.StatusGatewayTimeout)
+		return
 	}
+	for key, value := range reply.Headers {
+		writer.Header().Set(key, value)
+	}
+	writer.WriteHeader(reply.Status)
+	_, _ = io.WriteString(writer, reply.Body)
 }
 
 func mobileHTTPPoll(id string) (string, error) {
@@ -686,7 +722,16 @@ func mobileHTTPClose(id string) {
 	if server == nil {
 		return
 	}
-	server.closeOnce.Do(func() { close(server.closed); _ = server.server.Close() })
+	server.closeOnce.Do(func() {
+		close(server.closed)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := server.server.Shutdown(ctx); err != nil {
+				_ = server.server.Close()
+			}
+		}()
+	})
 }
 
 func mobileRSAGenerate(bits int) (string, error) {

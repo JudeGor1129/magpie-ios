@@ -67,8 +67,8 @@ func TestMobileProviderOAuthLoopbackAndRSA(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, response.Body)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusFound {
-		t.Fatalf("callback status = %d", response.StatusCode)
+	if response.StatusCode != http.StatusFound || response.Header.Get("Location") != "https://example.test" {
+		t.Errorf("callback status = %d, expected 302 with fixture location", response.StatusCode)
 	}
 	select {
 	case err := <-callbackDone:

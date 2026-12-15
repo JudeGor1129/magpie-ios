@@ -51,6 +51,56 @@ class MobileAbortController {
     this.abort = () => { if (this.signal.aborted) return; this.signal.aborted = true; for (const fn of listeners) fn() }
   }
 }
+class MobileURLSearchParams {
+  constructor(value = '') {
+    this.pairs = []
+    if (typeof value === 'string') {
+      const decode = part => decodeURIComponent(part.replace(/\+/g,' '))
+      for (const pair of value.replace(/^\?/,'').split('&')) {
+        if (!pair) continue
+        const split = pair.indexOf('=')
+        this.append(decode(split < 0 ? pair : pair.slice(0,split)),split < 0 ? '' : decode(pair.slice(split+1)))
+      }
+    } else {
+      const entries = typeof value[Symbol.iterator] === 'function' ? value : Object.entries(value)
+      for (const [name, item] of entries) this.append(name,item)
+    }
+  }
+  get size() { return this.pairs.length }
+  append(name,value) { this.pairs.push([String(name),String(value)]) }
+  get(name) { return this.pairs.find(pair => pair[0] === String(name))?.[1] ?? null }
+  getAll(name) { return this.pairs.filter(pair => pair[0] === String(name)).map(pair => pair[1]) }
+  has(name) { return this.get(name) !== null }
+  delete(name) { this.pairs = this.pairs.filter(pair => pair[0] !== String(name)) }
+  set(name,value) {
+    const index = this.pairs.findIndex(pair => pair[0] === String(name))
+    if (index < 0) return this.append(name,value)
+    this.delete(name)
+    this.pairs.splice(index,0,[String(name),String(value)])
+  }
+  entries() { return this.pairs.map(pair => pair.slice())[Symbol.iterator]() }
+  [Symbol.iterator]() { return this.entries() }
+  forEach(fn) { for (const [name,value] of this.pairs) fn(value,name,this) }
+  toString() {
+    const encode = part => encodeURIComponent(part).replace(/%20/g,'+').replace(/[!'()~]/g,c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+    return this.pairs.map(([key,value]) => encode(key)+'='+encode(value)).join('&')
+  }
+}
+class MobileURL {
+  constructor(input,base) {
+    const parsed = JSON.parse(mobileIO('parseURL',String(input),base == null ? '' : String(base)))
+    Object.assign(this,parsed)
+    this.hash = parsed.fragment ? '#' + parsed.fragment : ''
+    this.search = parsed.query ? '?' + parsed.query : ''
+  }
+  get href() { return this.prefix + this.search + this.hash }
+  get search() { const text = this.searchParams.toString(); return text ? '?' + text : '' }
+  set search(input) { this.searchParams = new globalThis.URLSearchParams(String(input)) }
+  toString() { return this.href }
+  toJSON() { return this.href }
+}
+globalThis.URLSearchParams = globalThis.URLSearchParams || MobileURLSearchParams
+globalThis.URL = globalThis.URL || MobileURL
 const Headers = globalThis.Headers || MobileHeaders
 const Response = globalThis.Response || MobileResponse
 globalThis.Headers = Headers
@@ -551,25 +601,25 @@ async function providerDispatchHTTP(serverID, raw) {
     },
     setEncoding() { return this }
   }
-  let status = 200, headers = {}, body = '', ended = false
+  let headers = {}, body = '', ended = false
   const response = {
     statusCode:200,
     setHeader(name,value) { headers[String(name)] = String(value); return this },
-    writeHead(code, values = {}) { status = Number(code); this.statusCode = status; headers = {...headers,...values}; return this },
+    writeHead(code, values = {}) { this.statusCode = Number(code); headers = {...headers,...values}; return this },
     write(value) { body += Buffer.isBuffer(value) ? value.toString() : String(value); return true },
     end(value = '') {
       if (ended) return this
       if (value != null) body += Buffer.isBuffer(value) ? value.toString() : String(value)
-      status = Number(this.statusCode) || status || 200
+      mobileIO('httpRespond',serverID,String(event.id),String(response.statusCode),JSON.stringify(headers),body)
       ended = true
-      mobileIO('httpRespond',serverID,String(event.id),String(status),JSON.stringify(headers),body)
       return this
     }
   }
   try {
     await registered.handler(request,response)
   } catch (error) {
-    if (!ended) { status = 500; body = String(error?.message || error); response.end() }
+    if (!ended) { response.statusCode = 500; headers = {}; body = 'Callback failed'; response.end() }
+    throw error
   }
   if (!ended) response.end()
 }
