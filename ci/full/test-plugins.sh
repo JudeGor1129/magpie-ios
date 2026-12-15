@@ -15,6 +15,8 @@ if ! command -v bun >/dev/null 2>&1 || [[ "$(bun --version)" != "$bun_version" ]
   export PATH="$RUNNER_TEMP/magpie-bun/node_modules/@oven/bun-$bun_os-$bun_arch/bin:$PATH"
 fi
 [[ "$(bun --version)" == "$bun_version" ]]
+export MAGPIE_TEST_MIDDLEWARE_TGZ="$RUNNER_TEMP/middleware-param-override-0.1.0.tgz"
+curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_MIDDLEWARE_TGZ" 'https://registry.npmjs.org/@magpie-community/middleware-param-override/-/middleware-param-override-0.1.0.tgz'
 test_failure=0
 (
   cd build/core/source

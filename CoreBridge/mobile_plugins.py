@@ -100,7 +100,7 @@ func compile(e plugin.Entry, file string) (*mw, error) {''')
       fail(rw, errors.New("请输入 JSON 参数"))
       return
     }
-    answer, err := gateway.RunPluginToolOf(r.Context(), input.Spec, input.Name, input.Args, "Magpie iOS")
+    answer, err := plugin.RunTool(r.Context(), input.Spec, input.Name, input.Args, "Magpie iOS")
     if err != nil { fail(rw, err); return }
     writeJSON(rw, answer)
   })''')

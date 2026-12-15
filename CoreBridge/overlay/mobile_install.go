@@ -676,14 +676,14 @@ func iosNPMDependency(alias, requested string) (string, string, error) {
 	return name, version, nil
 }
 
-func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, error) {
+func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, string, error) {
 	if wanted == "" {
 		wanted = "latest"
 	}
 	if strings.EqualFold(wanted, "latest") {
 		version, err := NPMLatest(ctx, name)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		wanted = version
 	}
@@ -691,27 +691,28 @@ func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, er
 		if _, parseErr := semver.Parse(wanted); parseErr != nil {
 			data, err := fetchNPM(ctx, name, "/"+npmPath(name), 18<<20)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			var document iosNPMRegistryDocument
 			if err := json.Unmarshal(data, &document); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			version := document.DistTags[wanted]
 			if version == "" {
-				return nil, fmt.Errorf("npm dist-tag %q does not exist", wanted)
+				return nil, "", fmt.Errorf("npm dist-tag %q does not exist", wanted)
 			}
 			wanted = version
 		}
-		return fetchNPM(ctx, name, "/"+npmPath(name)+"/"+url.PathEscape(wanted), 6<<20)
+		data, err := fetchNPM(ctx, name, "/"+npmPath(name)+"/"+url.PathEscape(wanted), 6<<20)
+		return data, wanted, err
 	}
 	data, err := fetchNPM(ctx, name, "/"+npmPath(name), 18<<20)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var document iosNPMRegistryDocument
 	if err := json.Unmarshal(data, &document); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if tagged := document.DistTags[wanted]; tagged != "" {
 		wanted = tagged
@@ -731,17 +732,22 @@ func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, er
 		}
 	}
 	if selected == nil {
-		return nil, fmt.Errorf("no published version satisfies %s", wanted)
+		return nil, "", fmt.Errorf("no published version satisfies %s", wanted)
 	}
-	return selected, nil
+	return selected, best.String(), nil
 }
 
 func iosNPMIsRange(wanted string) bool {
-	if strings.ContainsAny(wanted, "^~<>*| xX") {
+	if strings.ContainsAny(wanted, "^~!=<>*| ") {
 		return true
 	}
 	parts := strings.Split(wanted, ".")
-	return len(parts) < 3 && len(parts) > 0 && iosNPMNumeric.MatchString(parts[0])
+	for _, part := range parts {
+		if part == "x" || part == "X" {
+			return true
+		}
+	}
+	return len(parts) < 3 && iosNPMNumeric.MatchString(parts[0])
 }
 
 func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir string, depth int, top bool) (string, iosNPMPackageVersion, error) {
@@ -780,7 +786,7 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 	if s.chain[key] {
 		return "", iosNPMPackageVersion{}, nil
 	}
-	metaBytes, err := iosNPMResolveMetadata(ctx, name, wanted)
+	metaBytes, selected, err := iosNPMResolveMetadata(ctx, name, wanted)
 	if err != nil {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("cannot resolve npm package %s@%s: %w", name, wanted, err)
 	}
@@ -788,7 +794,7 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 	if err := json.Unmarshal(metaBytes, &manifest); err != nil || manifest.Version == "" || manifest.Name != name {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("npm returned invalid metadata for %s@%s", name, wanted)
 	}
-	if !iosNPMVersionMatches(manifest.Version, wanted) {
+	if manifest.Version != selected {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("npm resolved %s@%s outside requested range %s", name, manifest.Version, wanted)
 	}
 	tarball, err := iosNPMTarball(ctx, name, manifest.Dist)
@@ -800,10 +806,11 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 		return "", iosNPMPackageVersion{}, fmt.Errorf("invalid npm tarball %s@%s: %w", name, manifest.Version, err)
 	}
 	packageManifest, ok := files["package.json"]
+	manifest = iosNPMPackageVersion{}
 	if !ok || json.Unmarshal(packageManifest, &manifest) != nil || manifest.Name != name || manifest.Version == "" {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("npm tarball identity does not match %s", name)
 	}
-	if !iosNPMVersionMatches(manifest.Version, wanted) {
+	if manifest.Version != selected {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("npm tarball version %s does not match %s", manifest.Version, wanted)
 	}
 	for relative, content := range files {
@@ -896,7 +903,7 @@ func iosNPMVersionMatches(version, constraint string) bool {
 	}
 	if !iosNPMIsRange(constraint) {
 		requested, parseErr := semver.Parse(constraint)
-		return parseErr != nil || parsed.Compare(requested) == 0
+		return parseErr == nil && parsed.Compare(requested) == 0
 	}
 	for _, alternative := range strings.Split(constraint, "||") {
 		if iosNPMRangeAlternative(parsed, strings.TrimSpace(alternative)) {

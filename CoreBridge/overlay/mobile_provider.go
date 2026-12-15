@@ -1082,8 +1082,11 @@ func (r *mobileFetchResponse) httpResponse(request *http.Request) (*http.Respons
 	}
 	header := make(http.Header, len(r.Headers))
 	for key, value := range r.Headers {
-		if strings.ContainsAny(key, "\\r\\n") || strings.ContainsAny(value, "\\r\\n") {
-			return nil, errors.New("iOS bundled provider loader returned invalid response headers")
+		if strings.ContainsAny(key, "\r\n") {
+			return nil, fmt.Errorf("iOS bundled provider loader returned an invalid response header name: %q", key)
+		}
+		if strings.ContainsAny(value, "\r\n") {
+			return nil, fmt.Errorf("iOS bundled provider loader returned an invalid response header value for %q", key)
 		}
 		header.Set(key, value)
 	}

@@ -2,6 +2,8 @@ package gui
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -66,7 +68,7 @@ func TestMobileMarketAddInvokeRemove(t *testing.T) {
 	pluginRoutes(mux, nil)
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
+		req := httptest.NewRequest(method, "http://127.0.0.1:12345"+path, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -157,6 +159,38 @@ func TestMobileMarketNPMMiddlewareTransformsRequestAndRemoves(t *testing.T) {
 	}
 	const spec = "@magpie-community/middleware-param-override@0.1.0"
 	const packageName = "@magpie-community/middleware-param-override"
+	compressed, err := os.ReadFile(os.Getenv("MAGPIE_TEST_MIDDLEWARE_TGZ"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const integrity = "sha512-Y/ZjfsJAW1YT/n+R0O/jRDr7gH34Lv1YK9Z6TG0p8+Eo+Y4G/G99Nj/5K7MGV7YvxW5Zt40OzqELE9yfrI5jIQ=="
+	digest := sha512.Sum512(compressed)
+	if "sha512-"+base64.StdEncoding.EncodeToString(digest[:]) != integrity {
+		t.Fatal("published middleware digest mismatch")
+	}
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fixture.tgz" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(compressed)
+			return
+		}
+		if r.URL.Path != "/"+packageName+"/0.1.0" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": packageName, "version": "0.1.0", "dist": map[string]string{"tarball": "https://" + r.Host + "/fixture.tgz", "integrity": integrity}})
+	}))
+	originalClient := http.DefaultClient
+	http.DefaultClient = registry.Client()
+	t.Cleanup(func() {
+		http.DefaultClient = originalClient
+		_, _ = plugin.SetRegistry("default")
+		registry.Close()
+	})
+	if _, err := plugin.SetRegistry(registry.URL); err != nil {
+		t.Fatal(err)
+	}
 	pluginRoot := filepath.Join(settings.Dir(), "ios-plugins")
 	if err := os.MkdirAll(pluginRoot, 0700); err != nil {
 		t.Fatal(err)
@@ -196,7 +230,7 @@ func TestMobileMarketNPMMiddlewareTransformsRequestAndRemoves(t *testing.T) {
 	pluginRoutes(mux, nil)
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
+		req := httptest.NewRequest(method, "http://127.0.0.1:12345"+path, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -214,8 +248,8 @@ func TestMobileMarketNPMMiddlewareTransformsRequestAndRemoves(t *testing.T) {
 	if err := json.Unmarshal(added.Body.Bytes(), &state); err != nil || len(state.Plugins) != 1 || state.Plugins[0].Spec != spec || !state.Plugins[0].IsMiddleware {
 		t.Fatalf("real npm package was not registered as middleware: plugins=%+v err=%v body=%s", state.Plugins, err, added.Body.String())
 	}
-	options := map[string]any{"max_tokens": float64(32000)}
-	if err := plugin.SetOptions(spec, options); err != nil {
+	options := map[string]any{"operations": []map[string]any{{"path": "max_tokens", "mode": "set", "value": float64(32000), "conditions": []map[string]any{{"path": "max_tokens", "mode": "gt", "value": float64(32000)}}}}}
+	if err := plugin.SetOptions(packageName, options); err != nil {
 		t.Fatalf("configure the published middleware: %v", err)
 	}
 	middleware.Reload()
