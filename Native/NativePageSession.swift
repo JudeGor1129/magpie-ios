@@ -197,7 +197,7 @@ final class NativePageSession: ObservableObject {
       self.preloader = nil
       guard let host, host.home.canPresent, host.home.documentID != nil, !host.home.pageIsLoading,
             host.localState == .running, host.localWebSessionReady, self.pageURL == nil,
-            self.retained == nil, !self.visible, !ProcessInfo.processInfo.isLowPowerMode,
+            self.retained == nil, !self.visible, !ProcessInfo.processInfo.isLowPowerModeEnabled,
             ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
       self.openLocalView("plugins")
       NativeMagpieWebView.preload(host, session: self)
