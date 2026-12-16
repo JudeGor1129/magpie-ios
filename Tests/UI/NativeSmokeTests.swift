@@ -94,9 +94,16 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertLessThanOrEqual(tabs.buttons["Magpie"].frame.minY - web.frame.maxY, 30)
     let originalHeight = web.frame.height
     capture(app, "Magpie-Providers-Tab-Spacing")
+    let menu: XCUIElement = app.buttons["magpie.web.instanceMenu"].firstMatch
+    let menuItem: XCUIElement = app.buttons["本机 Magpie"].firstMatch
     for _ in 0..<2 {
-      app.buttons["magpie.web.instanceMenu"].firstMatch.tap()
-      XCTAssertTrue(enter.waitForExistence(timeout: 10))
+      XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 10))
+      menu.tap()
+      if !enter.waitForExistence(timeout: 5), !menuItem.exists, menu.isHittable {
+        capture(app, "Magpie-Providers-Menu-Closed")
+        menu.tap()
+      }
+      XCTAssertTrue(enter.wait(for: \.isHittable, toEqual: true, timeout: 10))
       enter.tap()
       XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
       XCTAssertTrue(tabs.buttons["Magpie"].firstMatch.waitForNonExistence(timeout: 10))
