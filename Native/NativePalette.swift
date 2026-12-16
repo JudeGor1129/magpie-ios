@@ -29,15 +29,6 @@ extension View {
   }
 
   @ViewBuilder
-  func magpieWebEdges() -> some View {
-    if #available(iOS 26.0, *) {
-      self.backgroundExtensionEffect()
-    } else {
-      self
-    }
-  }
-
-  @ViewBuilder
   func magpieFloatingControl() -> some View {
     if #available(iOS 26.0, *) {
       self.glassEffect(.regular.interactive(), in: Circle())

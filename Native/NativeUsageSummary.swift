@@ -156,6 +156,7 @@ struct NativeUsageEndpoint: Equatable {
 @MainActor
 struct NativeUsageSummary: View {
   @ObservedObject var model: NativeHostModel
+  @ObservedObject var session: NativePageSession
   @ObservedObject var controls: NativePageControls
   let showDetails: () -> Void
   @Environment(\.dismiss) private var dismiss: DismissAction
@@ -175,14 +176,14 @@ struct NativeUsageSummary: View {
   }
 
   private var request: Request? {
-    guard phase == .active, model.appActivity == .foreground, !model.pageIsLoading,
+    guard phase == .active, model.appActivity == .foreground, !session.pageIsLoading,
           let web: WKWebView = controls.webView, !web.isLoading,
-          let endpoint: NativeUsageEndpoint = NativeUsageEndpoint(model.pageURL),
+          let endpoint: NativeUsageEndpoint = NativeUsageEndpoint(session.pageURL),
           endpoint == NativeUsageEndpoint(web.url),
-          web.configuration.websiteDataStore.identifier == (model.pageDataStoreIdentifier ?? WKWebsiteDataStore.default().identifier),
-          model.pageIsRemote == (model.pageDataStoreIdentifier != nil) else { return nil }
-    return Request(endpoint: endpoint, store: model.pageDataStoreIdentifier, web: ObjectIdentifier(web),
-      revision: model.pageReloadRevision, period: period, zone: TimeZone.current.identifier)
+          web.configuration.websiteDataStore.identifier == (session.pageDataStoreIdentifier ?? WKWebsiteDataStore.default().identifier),
+          session.pageIsRemote == (session.pageDataStoreIdentifier != nil) else { return nil }
+    return Request(endpoint: endpoint, store: session.pageDataStoreIdentifier, web: ObjectIdentifier(web),
+      revision: session.pageReloadRevision, period: period, zone: TimeZone.current.identifier)
   }
 
   private func load() async {
@@ -221,7 +222,7 @@ struct NativeUsageSummary: View {
           case .success(let value): statistics(value)
           case .failure: failure
           }
-        } else if request == nil && !model.pageIsLoading && phase == .active {
+        } else if request == nil && !session.pageIsLoading && phase == .active {
           failure
         } else {
           ProgressView("正在读取用量")
@@ -267,7 +268,7 @@ struct NativeUsageSummary: View {
 
   @ViewBuilder
   private func statistics(_ value: NativeUsageSnapshot) -> some View {
-    Section(model.instanceLabel) {
+    Section(session.instanceLabel) {
       HStack {
         metric("调用", value.calls, "magpie.usage.calls")
         metric("错误", value.errors, "magpie.usage.errors")

@@ -53,19 +53,25 @@ enum NativePageCommand: String, CaseIterable {
 
 @MainActor
 final class NativePageControls: ObservableObject {
+  weak var session: NativePageSession?
+  func reset() {
+    current = nil
+    instance = nil
+  }
   weak var webView: WKWebView?
   @Published private(set) var current: NativePageCommand?
   private var instance: UUID?
 
   func selection(for model: NativeHostModel) -> NativePageCommand? {
-    guard model.pageURL != nil, model.pageDataStoreIdentifier == instance else { return nil }
+    guard let session, session.pageURL != nil, session.pageDataStoreIdentifier == instance else { return nil }
     return current
   }
 
   func display(_ name: String, in model: NativeHostModel) {
-    let page = NativePageCommand.displayedPage(name, isRemote: model.pageIsRemote)
-    guard current != page || instance != model.pageDataStoreIdentifier else { return }
-    instance = model.pageDataStoreIdentifier
+    guard let session else { return }
+    let page = NativePageCommand.displayedPage(name, isRemote: session.pageIsRemote)
+    guard current != page || instance != session.pageDataStoreIdentifier else { return }
+    instance = session.pageDataStoreIdentifier
     current = page
   }
 
@@ -83,16 +89,33 @@ final class NativePageControls: ObservableObject {
       previous = page
       window.webkit.messageHandlers.\(channel).postMessage(page)
     }
-    const observer = new MutationObserver(report)
-    const watch = () => {
-      for (const main of document.querySelectorAll('body > main.view')) {
-        observer.observe(main, {attributes: true, attributeFilter: ['hidden']})
+    const watch = main => observer.observe(main, {attributeFilter: ['hidden']})
+    const observer = new MutationObserver(records => {
+      let changed = false
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          changed = true
+          continue
+        }
+        for (const node of record.addedNodes) {
+          if (!node.matches?.('main.view')) continue
+          watch(node)
+          if (!node.hidden) changed = true
+        }
+        for (const node of record.removedNodes) {
+          if (node.matches?.('main.view') && !node.hidden) changed = true
+        }
       }
+      if (changed) report()
+    })
+    observer.observe(document.body, {childList: true})
+    document.querySelectorAll('body > main.view').forEach(watch)
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted) return
+      previous = undefined
       report()
-    }
-    new MutationObserver(watch).observe(document.body, {childList: true})
-    window.addEventListener('pageshow', () => { previous = undefined; report() })
-    watch()
+    })
+    report()
   })()
   """
 
@@ -104,35 +127,65 @@ final class NativePageControls: ObservableObject {
       const style = document.createElement('style')
       style.id = 'magpie-ios-native-shell'
       style.textContent = `
+        html:has(> body.web.window) { overflow-x: clip; }
         body.web.window {
-          --tabbar: 0px !important;
+          --tabbar: calc(var(--magpie-tab-inset, 0px) / var(--wz, 1)) !important;
           --side-w: 0px !important;
           padding: 0 !important;
+          overflow-x: hidden;
         }
+        body.web.window > main.view {
+          --page-end: 8px;
+          padding-bottom: calc(var(--tabbar) + var(--page-end));
+          scroll-padding-bottom: calc(var(--tabbar) + var(--page-end));
+        }
+        @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+          body.web.window > main.view { --page-end: 12px; }
+        }
+        body.web.window > main.view.plugin-page { --page-end: 0px; }
+        body.web.window .lib-savebar { bottom: calc(var(--tabbar) + 8px); }
+        body.web.window .lib-pickbar { bottom: calc(var(--tabbar) + 12px); }
+        body.web.window :is(.view-foot,.led-hscroll) { bottom: var(--tabbar); }
+        body.web.window > .view-ends { margin-bottom: var(--tabbar); }
         body.web.window > header.top,
         body.web.window > #side {
           display: none !important;
         }
-        body.web.window #view-providers { padding-bottom: 0; scroll-padding-bottom: 50px; }
+        body.web.window > :is(#view-providers,#view-plugins) {
+          min-width: 0; max-width: 100%; overflow-x: hidden; overscroll-behavior-x: none;
+        }
+        body.web.window > :is(#view-providers,#view-plugins) > * { min-width: 0; max-width: 100%; }
+        body.web.window #view-providers { scroll-padding-bottom: calc(var(--tabbar) + 50px); }
+        body.web.window #view-providers :is(.pv-head,.pv-sel,.row.provider > .uses) { flex-wrap: wrap; max-width: 100%; }
+        body.web.window #view-providers :is(.excluded,#fileError,#movable) { overflow-wrap: anywhere; }
+        body.web.window #view-providers .pv-q { min-width: 0; flex: 0 1 220px; }
+        body.web.window #view-providers :is(.add-tools,.provider-discovery .actions) { min-width: 0; max-width: 100%; }
+        body.web.window #addSheet .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+        body.web.window #addSheet .grid:has(> .tile.two) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
         body.web.window #view-providers .after-list {
-          bottom: 0; margin: 0; padding: 3px 4px; background: var(--ground);
+          bottom: var(--tabbar); margin: 0; padding: 3px 4px; background: var(--ground);
         }
-        body.web.window #view-providers .after-list::before { inset: -1px -12px 0; mask-image: none; -webkit-mask-image: none; }
+        body.web.window #view-providers .after-list::before { content: none; }
         body.web.window #addProvider { min-height: 44px; padding: 0 8px; }
-        body.web.window #view-plugins { padding-top: 0; scroll-padding-bottom: 64px; }
-        body.web.window #view-plugins .pm-head {
-          top: 0; margin: 0; padding: 4px 0 7px; background: var(--ground); gap: 6px 10px;
+        body.web.window #view-plugins { padding-top: 0; scroll-padding-bottom: calc(var(--tabbar) + 64px); }
+        body.web.window #view-plugins > .pm-head {
+          position: sticky; inset: 0 auto auto; height: auto; flex-wrap: wrap;
+          margin: 0; padding: 4px 0 7px; background: var(--ground); gap: 6px 10px;
         }
-        body.web.window #view-plugins .pm-head::before { inset: 0 -12px; border-radius: 0; }
-        body.web.window #view-plugins .pm-manual { padding: 6px; margin: 0; gap: 4px; }
-        body.web.window #view-plugins .pm-manual::before { top: -4px; }
+        body.web.window.side-nav #view-plugins .lib-tabs:not([hidden]) { display: inline-flex !important; }
+        body.web.window #view-plugins > .pm-head::before { inset: 0; border-radius: 0; }
+        body.web.window #view-plugins .pm-manual { bottom: var(--tabbar); padding: 6px; margin: 0; gap: 4px; }
+        body.web.window #view-plugins .pm-manual::before { inset: -4px -1px -1px; }
+        body.web.window #view-plugins .pm-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 262px), 1fr)); }
+        body.web.window #view-plugins :is(.pm-stats,.pm-hact) { flex-wrap: wrap; }
         body.web.window #view-plugins :is(.pm-find input,.pm-minput,.pm-reg-input) { font-size: 16px; }
         body.web.window #view-plugins :is(.pm-find,.pm-minput) { height: 38px; border-radius: 11px; }
         body.web.window #view-plugins :is(.pm-mrow button,.pm-mirror,.lib-tabs .opt,.pm-act) { min-height: 36px; }
         body.web.window #view-plugins :is(.pm-hero,.pm-rank,.pm-list,.pm-row,.pm-rec,.pm-bar) { min-width: 0; max-width: 100%; }
-        body.web.window #view-plugins :is(.pm-md,.pm-meta,.pm-desc,.pm-fact .v) { overflow-wrap: anywhere; min-width: 0; }
-        body.web.window #view-plugins :is(.pm-md pre,.pm-md table) { max-width: 100%; overflow: auto; display: block; }
+        body.web.window #view-plugins :is(.pm-md,.pm-meta,.pm-desc,.pm-fact .v,.pm-empty,.pm-foot,.pm-opts-err) { overflow-wrap: anywhere; min-width: 0; }
+        body.web.window #view-plugins :is(.pm-md pre,.pm-table,.pm-bar .segs) { max-width: 100%; overflow-x: auto; }
         @media (max-width: 580px) {
+          body.web.window #view-providers .pv-q { flex: 1 1 120px; }
           body.web.window #view-plugins .pm-find { flex: 1 1 100%; width: 100%; }
           body.web.window #view-plugins .pm-mlabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
           body.web.window #view-plugins .pm-hero { padding: 12px; }
@@ -142,8 +195,8 @@ final class NativePageControls: ObservableObject {
           body.web.window #view-plugins .pm-minput::placeholder { font-size: 13px; }
         }
         @media (max-height: 440px) {
-          body.web.window #view-plugins :is(.pm-head,.pm-manual) { position: relative; }
-          body.web.window #view-plugins { scroll-padding: 6px; }
+          body.web.window #view-plugins :is(.pm-head,.pm-manual) { position: relative; inset: auto; }
+          body.web.window #view-plugins { scroll-padding: 6px 6px calc(var(--tabbar) + 6px); }
         }
       `
       root.appendChild(style)
@@ -168,18 +221,18 @@ final class NativePageControls: ObservableObject {
   """
 
   func perform(_ command: NativePageCommand, model: NativeHostModel) {
-    guard command != .agents || model.pageIsRemote else { return }
-    guard let webView, let page = webView.url, let target = model.pageURL,
-          !model.pageIsLoading, !webView.isLoading,
+    guard let session, command != .agents || session.pageIsRemote else { return }
+    guard let webView, let page = webView.url, let target = session.pageURL,
+          !session.pageIsLoading, !webView.isLoading,
           page.scheme == target.scheme, page.host == target.host, page.port == target.port else {
       model.setNotice("请等页面加载完成再试。")
       return
     }
     webView.magpieScript(Self.clickScript, arguments: ["selector": command.selector]) { [weak self, weak model, weak webView] result in
-      guard let model, let webView, self?.webView === webView, model.pageURL == target else { return }
+      guard let model, let webView, self?.webView === webView, session.pageURL == target else { return }
       if case .success(let value) = result, (value as? Bool) == true { return }
       if command.isPage {
-        model.openWebView(command.rawValue)
+        session.openWebView(command.rawValue)
       } else {
         model.setNotice(command == .back ? "当前没有可返回的页面。" : "此实例暂不支持该操作。")
       }

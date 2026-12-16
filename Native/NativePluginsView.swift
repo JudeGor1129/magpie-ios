@@ -98,7 +98,7 @@ enum NativePluginBundlePolicy {
 
 struct NativePluginsScreen: View {
   @ObservedObject var model: NativeHostModel
-  @Environment(\.dismiss) private var dismiss
+  @ObservedObject var session: NativePageSession
   @State private var selectedMode: PluginMode = .local
   @State private var showingRemotePage = false
   @State private var showingLocalPluginImporter = false
@@ -123,17 +123,17 @@ struct NativePluginsScreen: View {
     return NativePluginTools(model: model, mode: mode, showHelp: { showingHelp = true }, openImporter: {
       model.pluginFilePickerIsVisible = true
       showingLocalPluginImporter = true
-    }, chooseRemote: { showingRemotePage = false }, close: { dismiss() })
+    }, chooseRemote: { showingRemotePage = false })
   }
 
   private var showsWeb: Bool {
-    selectedMode == .local ? !model.pageIsRemote : showingRemotePage && model.pageIsRemote
+    selectedMode == .local ? !session.pageIsRemote : showingRemotePage && session.pageIsRemote
   }
 
   var body: some View {
     ZStack {
       if showsWeb {
-        NativeWebScreen(model: model, requestedView: "plugins", pluginTools: tools)
+        NativeWebScreen(model: model, session: session, pageControls: session.controls, requestedView: "plugins", pluginTools: tools)
       } else {
         NavigationStack {
           Group {
@@ -150,26 +150,28 @@ struct NativePluginsScreen: View {
       }
     }
     .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: selectedMode)
-    .magpieSheet()
     .onAppear {
-      guard !model.pluginScreenIsVisible else { return }
-      model.pluginScreenIsVisible = true
-      if model.pageIsRemote {
+      if session.pageIsRemote {
         selectedMode = .remote
-      } else {
+        showingRemotePage = true
+      } else if selectedMode == .local && session.pageURL == nil && model.pluginScreenIsVisible {
         activateLocalPlugins()
       }
     }
-    .onChange(of: model.pageIsRemote) { _, isRemote in
+    .onChange(of: model.pluginImportRevision) { _, _ in
+      selectedMode = .local
+      showingRemotePage = false
+    }
+    .onChange(of: session.pageIsRemote) { _, isRemote in
       selectedMode = isRemote ? .remote : .local
       showingRemotePage = isRemote
     }
     .onChange(of: model.localState) { _, state in
-      guard openLocalWhenReady else { return }
+      guard openLocalWhenReady || (model.pluginScreenIsVisible && selectedMode == .local && session.pageURL == nil) else { return }
       switch state {
       case .running:
         openLocalWhenReady = false
-        model.openLocalView("plugins")
+        session.openLocalView("plugins")
       case .failed:
         openLocalWhenReady = false
       case .stopped, .starting, .stopping:
@@ -227,11 +229,11 @@ struct NativePluginsScreen: View {
       }
     }
     .modifier(NativeIncomingPluginModifier(model: model, inPluginsScreen: true))
-    .onChange(of: model.notice != nil && !model.incomingSheetActive && !showingHelp, initial: true) { _, visible in
+    .onChange(of: model.notice != nil && model.pluginScreenIsVisible && !model.incomingSheetActive && !showingHelp, initial: true) { _, visible in
       showingNotice = visible
     }
     .onChange(of: model.selectedDocumentURL) { _, url in
-      if let url { shareItem = NativeShareItem(url: url) }
+      if let url, model.pluginScreenIsVisible { shareItem = NativeShareItem(url: url) }
     }
     .sheet(item: $shareItem) { item in
       NativeActivitySheet(items: [item.url])
@@ -345,7 +347,7 @@ struct NativePluginsScreen: View {
     switch model.localState {
     case .running:
       openLocalWhenReady = false
-      model.openLocalView("plugins")
+      session.openLocalView("plugins")
     case .stopped:
       openLocalWhenReady = true
       model.startLocal()
@@ -377,7 +379,6 @@ struct NativePluginTools: ToolbarContent {
   let showHelp: () -> Void
   let openImporter: () -> Void
   let chooseRemote: () -> Void
-  let close: () -> Void
 
   var body: some ToolbarContent {
     ToolbarItem(placement: .principal) {
@@ -408,12 +409,6 @@ struct NativePluginTools: ToolbarContent {
         .accessibilityLabel(model.isImportingLocalPlugin ? "正在校验并打包" : "导入插件")
         .accessibilityIdentifier("magpie.plugins.importLocal")
       }
-    }
-    ToolbarItem(placement: .confirmationAction) {
-      Button(action: close) {
-        Label("完成", systemImage: "checkmark").labelStyle(.iconOnly)
-      }
-      .accessibilityIdentifier("magpie.plugins.dismiss")
     }
   }
 }

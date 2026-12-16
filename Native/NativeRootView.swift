@@ -7,8 +7,6 @@ struct NativeRootView: View {
   @State private var showingImport = false
   @State private var showingRemoteLink = false
   @State private var showingNotice = false
-  @State private var showingPlugins = false
-  @State private var pluginPageSnapshot: NativePageSnapshot?
   @State private var shareItem: NativeShareItem?
   @State private var browserDestination: NativeBrowserDestination?
 
@@ -17,6 +15,22 @@ struct NativeRootView: View {
       .tint(.indigo)
       .background(NativePalette.background.ignoresSafeArea())
       .magpieTabBehavior()
+      .onChange(of: selectedTab, initial: true) { _, tab in
+        model.pluginScreenIsVisible = tab == 3
+        model.home.setVisible(tab == 0)
+        model.plugins.setVisible(tab == 3)
+        if tab == 3, model.plugins.pageURL == nil, model.localState == .running {
+          model.plugins.openLocalView("plugins")
+        }
+      }
+      .onChange(of: model.pluginImportRevision) { _, _ in
+        model.plugins.openLocalView("plugins")
+        selectedTab = 3
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+        if selectedTab != 3 { model.plugins.evict() }
+        if selectedTab != 0 { model.home.evict() }
+      }
       .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
       .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem, browserDestination: $browserDestination))
@@ -32,6 +46,9 @@ struct NativeRootView: View {
   private var rootTabs: some View {
     TabView(selection: $selectedTab) {
       magpieTab
+      NativePluginsScreen(model: model, session: model.plugins)
+        .tabItem { Label("插件", systemImage: "puzzlepiece.extension") }
+        .tag(3)
       connectionsTab
       settingsTab
     }
@@ -40,26 +57,14 @@ struct NativeRootView: View {
   private var magpieTab: some View {
     NativeWebScreen(
       model: model,
+      session: model.home,
+      pageControls: model.home.controls,
       requestedView: "providers",
-      onOpenPlugins: {
-        pluginPageSnapshot = model.pageSnapshot()
-        showingPlugins = true
-      }
+      onOpenPlugins: { selectedTab = 3 }
     )
       .tabItem { Label("Magpie", systemImage: "bird") }
       .tag(0)
       .accessibilityIdentifier("magpie.web")
-      .sheet(isPresented: $showingPlugins, onDismiss: {
-        if let pluginPageSnapshot {
-          model.restorePage(pluginPageSnapshot)
-        }
-        model.pluginScreenIsVisible = false
-        pluginPageSnapshot = nil
-      }) {
-        NativePluginsScreen(model: model)
-          .presentationDetents([.large])
-          .presentationDragIndicator(.visible)
-      }
   }
 
   private var connectionsTab: some View {

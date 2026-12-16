@@ -55,6 +55,7 @@ skipped: int = int(summary.get('skippedTests', 0))
 assert passed >= 58 and failed == 0 and skipped == 0, (passed, failed, skipped)
 print({'passed': passed, 'failed': failed, 'skipped': skipped})
 PY
+python3 ci/full/page-timing.py "$SIMULATOR_ID"
 legacy_id="$(cat build/full/tests/legacy-id)"
 if [[ -n "$legacy_id" ]]; then
   xcrun simctl shutdown "$SIMULATOR_ID"

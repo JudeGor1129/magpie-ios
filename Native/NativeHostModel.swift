@@ -60,14 +60,6 @@ struct NativePluginImportFailure: Error {
   var message: String
 }
 
-struct NativePageSnapshot {
-  var url: URL?
-  var isRemote: Bool
-  var dataStoreIdentifier: UUID?
-  var message: String
-  var pendingView: String?
-}
-
 @MainActor
 final class NativeHostModel: ObservableObject {
   enum LocalState: Equatable {
@@ -105,7 +97,10 @@ final class NativeHostModel: ObservableObject {
     }
   }
   @Published private(set) var localURL: URL?
-  @Published private(set) var pageURL: URL?
+  let home: NativePageSession = NativePageSession(plugins: false)
+  let plugins: NativePageSession = NativePageSession(plugins: true)
+  @Published private(set) var pluginImportRevision: Int = 0
+  var pageDataStoreIdentifier: UUID? { home.pageDataStoreIdentifier }
   @Published private(set) var pageTheme: NativePageTheme = .system
 
   func applyPageTheme(_ theme: NativePageTheme) {
@@ -113,24 +108,6 @@ final class NativeHostModel: ObservableObject {
     pageTheme = theme
   }
 
-  var activeConnection: NativeConnection? {
-    guard pageIsRemote, let id: UUID = pageDataStoreIdentifier else { return nil }
-    return remoteConnections.first { $0.id == id }
-  }
-
-  var instanceLabel: String {
-    pageIsRemote ? activeConnection?.name ?? "远程" : "本机"
-  }
-  @Published private(set) var pageIsRemote = false
-  @Published private(set) var pageDataStoreIdentifier: UUID? {
-    didSet {
-      if oldValue != pageDataStoreIdentifier { applyPageTheme(.system) }
-    }
-  }
-  @Published private(set) var pageProgress: Double = 0
-  @Published private(set) var pageMessage = "正在启动本地 Magpie 服务。"
-  @Published private(set) var pageIsLoading = false
-  @Published private(set) var pageReloadRevision = 0
   @Published private(set) var shareFileURL: URL?
   @Published private(set) var appActivity: AppActivity = .foreground
   @Published private(set) var remoteConnections: [NativeConnection]
@@ -206,8 +183,7 @@ final class NativeHostModel: ObservableObject {
   private var processedShareInboxPaths: Set<String> = []
   private var pendingSharedInboxFile: URL?
   @Published private(set) var incomingSheetActive = false
-  private var pendingWebView: String?
-  private var localWebSessionReady = false
+  private(set) var localWebSessionReady = false
   private var sceneIsActive = false
   private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
   private var backgroundExecution = NativeBackgroundExecutionWindow()
@@ -235,6 +211,9 @@ final class NativeHostModel: ObservableObject {
     let connectionRepository: NativeConnectionRepository = NativeConnectionRepository(rootURL: baseURL)
     repository = connectionRepository
     remoteConnections = testing ? [] : connectionRepository.load()
+    home.host = self
+    plugins.host = self
+    home.setVisible(true)
     if !testing { observeGateway() }
     webShare.onConfigurationFinished = { [weak self] in
       self?.endBackgroundGraceIfLocalWorkIsComplete()
@@ -248,8 +227,23 @@ final class NativeHostModel: ObservableObject {
       : "后台任务已关闭。iOS 挂起应用后无法接收新请求。"
   }
 
-  var currentPageStatus: String {
-    pageIsRemote ? "远程 Magpie Web 管理界面" : localState.title
+  func finished(_ page: NativePageSession) {
+    if !page.pageIsRemote, localState == .running, let base = localURL, let url = page.pageURL,
+       url.scheme == base.scheme, url.host == base.host, url.port == base.port {
+      localWebSessionReady = true
+      if page === home { plugins.schedulePreload() }
+    }
+    finishLocalPageWork()
+  }
+
+  func finishLocalPageWork() {
+    endBackgroundGraceIfLocalWorkIsComplete()
+  }
+
+  private func importedPlugin() {
+    if !plugins.pageIsRemote { plugins.refreshData() }
+    if !home.pageIsRemote { home.refreshData() }
+    pluginImportRevision += 1
   }
 
   func startLocalIfNeeded() {
@@ -267,11 +261,10 @@ final class NativeHostModel: ObservableObject {
     let generation = startGeneration
     let rootPath = storageRoot.path
     localState = .starting
-    pageIsRemote = false
-    pageDataStoreIdentifier = nil
-    pageURL = nil
-    pageMessage = "正在启动本地 Magpie 服务。"
-    pageIsLoading = true
+    if !home.pageIsRemote {
+      home.begin(nil, message: "正在启动本地 Magpie 服务。")
+      home.pageDidStart()
+    }
     worker.async { [weak self] in
       let result = Self.startCore(rootPath: rootPath)
       Task { @MainActor [weak self] in
@@ -287,18 +280,16 @@ final class NativeHostModel: ObservableObject {
         switch result {
         case .success(let url):
           self.localURL = url
-          self.pageURL = url
+          if !self.home.pageIsRemote { self.home.begin(url, message: "正在加载本地 Magpie 页面。") }
           self.localState = .running
           self.refreshLocalGatewayInfo()
-          self.pageMessage = "正在加载本地 Magpie 页面。"
           self.applyIdleTimerPolicy()
           if self.appActivity == .background {
             self.beginBackgroundGraceIfNeeded(for: .localWork)
           }
         case .failure(let failure):
           self.localState = .failed(failure.message)
-          self.pageMessage = failure.message
-          self.pageIsLoading = false
+          if !self.home.pageIsRemote { self.home.begin(nil, message: failure.message) }
         }
       }
     }
@@ -312,12 +303,11 @@ final class NativeHostModel: ObservableObject {
     hideLocalGatewayAPIKey()
     localGatewayInfo = NativeLocalGatewayInfo()
     systemLogin.cancel()
-    let keepRemotePage = pageIsRemote
+    localWebSessionReady = false
     localState = .stopping
     applyIdleTimerPolicy()
-    if !keepRemotePage {
-      pageURL = nil
-      pageIsLoading = false
+    for page in [home, plugins] where !page.pageIsRemote {
+      page.begin(nil, message: "本地服务已停止。请退出并重新打开 App 后再启动核心。")
     }
     localURL = nil
     worker.async { [weak self] in
@@ -325,9 +315,6 @@ final class NativeHostModel: ObservableObject {
       Task { @MainActor [weak self] in
         guard let self else { return }
         self.localState = .stopped
-        if !keepRemotePage {
-          self.pageMessage = "本地服务已停止。请退出并重新打开 App 后再启动核心。"
-        }
       }
     }
   }
@@ -341,21 +328,23 @@ final class NativeHostModel: ObservableObject {
       backgroundSupport.resumeIfNeeded()
       endBackgroundGrace()
       backgroundAttemptedThisActivation = false
-      if recoveryRevision == pageReloadRevision { reloadPage() }
-      recoveryRevision = nil
+      home.synchronize()
+      plugins.synchronize()
       webShare.refreshIfEnabled()
       refreshLocalGatewayInfo()
       if case .restoreMissingLocalPage = NativeLifecyclePolicy.foregroundPageAction(
-        currentPageExists: pageURL != nil,
+        currentPageExists: home.pageURL != nil,
         localPageCanBeRestored: localState == .running && localURL != nil
       ), let localURL {
-        pageURL = localURL
+        home.begin(localURL, message: "正在加载本地 Magpie 页面。")
       }
       applyIdleTimerPolicy()
       processSharedInbox()
     case .background:
       sceneIsActive = false
       appActivity = .background
+      home.synchronize()
+      plugins.synchronize()
       syncSupport()
       webShare.hideKey()
       hideLocalGatewayAPIKey()
@@ -386,8 +375,8 @@ final class NativeHostModel: ObservableObject {
   private var hasPendingLocalWork: Bool {
     NativeLifecyclePolicy.hasPendingLocalWork(
       localServiceIsRunning: localState == .running,
-      pageIsLocal: !pageIsRemote,
-      pageIsLoading: pageIsLoading,
+      pageIsLocal: !home.pageIsRemote,
+      pageIsLoading: home.pageIsLoading || (!plugins.pageIsRemote && plugins.pageIsLoading && pluginScreenIsVisible),
       configurationWriteActive: isConfiguringLocalGateway || webShare.isConfiguring,
       pluginImportActive: isImportingLocalPlugin
     )
@@ -466,119 +455,6 @@ final class NativeHostModel: ObservableObject {
     )
   }
 
-  func openLocalView(_ view: String) {
-    guard localState == .running, let localURL else {
-      notice = "请先启动本地 Magpie 服务。"
-      return
-    }
-    pageIsRemote = false
-    pageDataStoreIdentifier = nil
-    if !localWebSessionReady {
-      pendingWebView = view
-      pageURL = localURL
-      pageIsLoading = true
-      pageReloadRevision += 1
-      return
-    }
-    pageURL = localURL
-    pageIsLoading = false
-    pendingWebView = nil
-    openWebView(view)
-  }
-
-  func openWebView(_ view: String) {
-    guard let command = NativePageCommand(rawValue: view), command.isPage else { return }
-    guard let currentURL = pageURL else {
-      pendingWebView = view
-      return
-    }
-    guard !pageIsLoading else {
-      pendingWebView = view
-      return
-    }
-    guard var components = URLComponents(url: currentURL, resolvingAgainstBaseURL: false) else { return }
-    let currentView: String? = components.queryItems?.first(where: { $0.name == "view" })?.value
-    if currentView == view || (currentView == nil && view == "providers") {
-      pendingWebView = nil
-      return
-    }
-    components.queryItems = [URLQueryItem(name: "view", value: view), URLQueryItem(name: "locale", value: "zh")]
-    guard let destination = components.url else { return }
-    pendingWebView = nil
-    pageURL = destination
-    pageMessage = view == "plugins" ? "正在打开 Magpie 插件管理页面。" : "正在打开 Magpie 服务商页面。"
-    pageProgress = 0
-    pageIsLoading = true
-    pageReloadRevision += 1
-  }
-
-  func pageSnapshot() -> NativePageSnapshot {
-    NativePageSnapshot(url: pageURL, isRemote: pageIsRemote, dataStoreIdentifier: pageDataStoreIdentifier, message: pageMessage, pendingView: pendingWebView)
-  }
-
-  func restorePage(_ snapshot: NativePageSnapshot) {
-    let needsReload = pageURL != snapshot.url || pageIsRemote != snapshot.isRemote || pageDataStoreIdentifier != snapshot.dataStoreIdentifier
-    guard needsReload || pendingWebView != snapshot.pendingView else { return }
-    pageURL = snapshot.url
-    pageIsRemote = snapshot.isRemote
-    pageDataStoreIdentifier = snapshot.dataStoreIdentifier
-    pageMessage = snapshot.message
-    pendingWebView = snapshot.pendingView
-    if needsReload {
-      pageProgress = 0
-      pageIsLoading = snapshot.url != nil
-      pageReloadRevision += 1
-    }
-  }
-
-  func pageDidStart() {
-    pageProgress = 0
-    pageIsLoading = true
-    pageMessage = "正在加载 Magpie。"
-  }
-
-  func pageProgressDidChange(_ progress: Double) {
-    pageProgress = min(max(progress, 0), 1)
-  }
-
-  func pageDidFinish() {
-    pageProgress = 1
-    pageIsLoading = false
-    if !pageIsRemote, let pageURL, let localURL, pageURL.host == localURL.host, pageURL.port == localURL.port {
-      localWebSessionReady = true
-    }
-    pageMessage = pageIsRemote ? "远程 Magpie 页面已加载。" : "Magpie 页面已加载。"
-    if let requestedView = pendingWebView {
-      openWebView(requestedView)
-    }
-    endBackgroundGraceIfLocalWorkIsComplete()
-  }
-
-  func pageDidFail(_ error: Error) {
-    pageIsLoading = false
-    pageProgress = 0
-    pageMessage = "无法加载 Magpie 页面，请检查连接后重试。"
-    endBackgroundGraceIfLocalWorkIsComplete()
-  }
-
-  private var recoveryRevision: Int?
-
-  func recoverTerminatedPage() {
-    guard pageURL != nil else { return }
-    if sceneIsActive {
-      reloadPage()
-    } else {
-      recoveryRevision = pageReloadRevision
-    }
-  }
-
-  func reloadPage() {
-    guard pageURL != nil else { return }
-    recoveryRevision = nil
-    pageDidStart()
-    pageReloadRevision += 1
-  }
-
   func setNotice(_ value: String) {
     notice = value
   }
@@ -637,6 +513,10 @@ final class NativeHostModel: ObservableObject {
       credentialVault.delete(for: connection.id, kind: .gatewayAPI)
       remoteStatuses[connection.id] = nil
       remoteConnections = updated
+      for page in [home, plugins] where page.pageDataStoreIdentifier == connection.id {
+        page.begin(nil, message: "该连接已移除。")
+        if localState == .running { page.openLocalView(page.isPlugin ? "plugins" : "providers") }
+      }
     } catch {
       notice = "无法移除此连接。"
     }
@@ -687,13 +567,8 @@ final class NativeHostModel: ObservableObject {
       notice = "远程地址无效。"
       return false
     }
-    pendingWebView = requestedView
-    pageURL = url
-    pageIsRemote = true
-    pageDataStoreIdentifier = connection.id
-    pageMessage = "正在打开远程 Magpie。Web 管理密钥只会发送到此实例的来源。"
-    pageProgress = 0
-    pageIsLoading = true
+    let target: NativePageSession = requestedView == "plugins" ? plugins : home
+    target.begin(url, store: connection.id, pending: requestedView, message: "正在打开远程 Magpie。Web 管理密钥只会发送到此实例的来源。")
     return true
   }
 
@@ -1005,7 +880,7 @@ final class NativeHostModel: ObservableObject {
         self.endBackgroundGraceIfLocalWorkIsComplete()
         switch result {
         case .success(let outcome):
-          self.openLocalView("plugins")
+          self.importedPlugin()
           self.notice = outcome.enabled
             ? "已导入本机插件，当前为启用状态：\(outcome.name)"
             : "本机插件已导入，保留原有停用状态：\(outcome.name)"
@@ -1045,7 +920,7 @@ final class NativeHostModel: ObservableObject {
         self.endBackgroundGraceIfLocalWorkIsComplete()
         switch result {
         case .success(let outcome):
-          self.openLocalView("plugins")
+          self.importedPlugin()
           self.notice = outcome.enabled
             ? "插件包已安全打包并登记；本机支持其中工具、API Key 与兼容的 OAuth Provider。"
             : "插件包已打包并登记，但保留原有停用状态；本机支持范围包括工具和部分 Provider 接口。"
@@ -1084,12 +959,7 @@ final class NativeHostModel: ObservableObject {
       notice = "无法打开此导入链接，请检查链接格式。"
       return
     }
-    pageURL = destination
-    pageIsRemote = false
-    pageDataStoreIdentifier = nil
-    pageReloadRevision += 1
-    pageMessage = "请在 Magpie 原版导入页面检查内容并确认保存。"
-    removePendingSharedInboxFile()
+    home.begin(destination, message: "请在 Magpie 原版导入页面检查内容并确认保存。")
   }
 
   func cancelImport() {
@@ -1098,16 +968,19 @@ final class NativeHostModel: ObservableObject {
     removePendingSharedInboxFile()
   }
 
-  func requestExternalURL(_ url: URL) {
+  private var externalFromLocal: Bool = false
+
+  func requestExternalURL(_ url: URL, fromLocal: Bool = false) {
     guard ["https", "http", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") else {
       notice = "不支持此链接类型。"
       return
     }
+    externalFromLocal = fromLocal
     pendingExternalURL = url
   }
 
   var canUseSystemLogin: Bool {
-    guard !pageIsRemote, localState == .running, let url = pendingExternalURL else { return false }
+    guard externalFromLocal, localState == .running, let url = pendingExternalURL else { return false }
     return NativeLoginPolicy.accepts(url)
   }
 
@@ -1125,7 +998,7 @@ final class NativeHostModel: ObservableObject {
   func confirmExternalURL() {
     guard let url = pendingExternalURL else { return }
     pendingExternalURL = nil
-    openInSystemBrowser(url, fromLocalPage: !pageIsRemote && localState == .running)
+    openInSystemBrowser(url, fromLocalPage: externalFromLocal && localState == .running)
   }
 
   private func prepareSystemBrowserHandoff(fromLocalPage: Bool) {
