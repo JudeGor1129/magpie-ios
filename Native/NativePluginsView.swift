@@ -104,49 +104,65 @@ struct NativePluginsScreen: View {
   @State private var showingLocalPluginImporter = false
   @State private var pickedPlugin: Result<[URL], Error>?
   @State private var openLocalWhenReady = false
+  @State private var showingHelp = false
+  @State private var browserDestination: NativeBrowserDestination?
+  @State private var shareItem: NativeShareItem?
+  @State private var showingNotice = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var tools: NativePluginTools {
+    let mode = Binding<PluginMode>(get: { selectedMode }, set: { choice in
+      guard selectedMode != choice else { return }
+      selectedMode = choice
+      if choice == .local {
+        activateLocalPlugins()
+      } else {
+        openLocalWhenReady = false
+      }
+    })
+    return NativePluginTools(model: model, mode: mode, showHelp: { showingHelp = true }, openImporter: {
+      model.pluginFilePickerIsVisible = true
+      showingLocalPluginImporter = true
+    }, chooseRemote: { showingRemotePage = false }, close: { dismiss() })
+  }
+
+  private var showsWeb: Bool {
+    selectedMode == .local ? !model.pageIsRemote : showingRemotePage && model.pageIsRemote
+  }
 
   var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        Picker("插件模式", selection: $selectedMode) {
-          Text("本机").tag(PluginMode.local)
-          Text("远程实例").tag(PluginMode.remote)
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("magpie.plugins.mode")
-        Button("完成") { dismiss() }
-          .font(.subheadline.weight(.semibold))
-          .accessibilityIdentifier("magpie.plugins.dismiss")
-      }
-      .padding(.horizontal)
-      .padding(.top, 8)
-      .padding(.bottom, 8)
-
-      if selectedMode == .local {
-        localMode
+    ZStack {
+      if showsWeb {
+        NativeWebScreen(model: model, requestedView: "plugins", pluginTools: tools)
       } else {
-        remoteMode
+        NavigationStack {
+          Group {
+            if selectedMode == .local {
+              localPageUnavailable
+            } else {
+              remoteMode
+            }
+          }
+          .navigationTitle("插件")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar { tools }
+        }
       }
     }
+    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: selectedMode)
     .magpieSheet()
     .onAppear {
+      guard !model.pluginScreenIsVisible else { return }
       model.pluginScreenIsVisible = true
-      selectedMode = model.pageIsRemote ? .remote : .local
-      if !model.pageIsRemote {
+      if model.pageIsRemote {
+        selectedMode = .remote
+      } else {
         activateLocalPlugins()
       }
     }
-    .onDisappear { model.pluginScreenIsVisible = false }
     .onChange(of: model.pageIsRemote) { _, isRemote in
       selectedMode = isRemote ? .remote : .local
-      if !isRemote {
-        showingRemotePage = false
-      }
-    }
-    .onChange(of: selectedMode) { _, mode in
-      if mode == .local {
-        activateLocalPlugins()
-      }
+      showingRemotePage = isRemote
     }
     .onChange(of: model.localState) { _, state in
       guard openLocalWhenReady else { return }
@@ -160,62 +176,34 @@ struct NativePluginsScreen: View {
         break
       }
     }
-    .sheet(isPresented: $showingRemotePage) {
-      NativeWebScreen(model: model, requestedView: "plugins")
-    }
-    .modifier(NativeIncomingPluginModifier(model: model, inPluginsScreen: true))
-    .alert("Magpie", isPresented: Binding(get: {
-      model.pluginScreenIsVisible && !model.incomingSheetActive && model.notice != nil
-    }, set: { showing in
-      if !showing { model.clearNotice() }
-    })) {
-      Button("知道了") { model.clearNotice() }
-    } message: {
-      Text(model.notice ?? "")
-    }
-  }
-
-  private var localMode: some View {
-    VStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 8) {
-        Label(model.localState.title, systemImage: localStatusSymbol)
-          .font(.subheadline.weight(.semibold))
-          .accessibilityIdentifier("magpie.plugins.localStatus")
-        Text("插件页可安装 npm 包和公开 GitHub 插件；本机会校验依赖并打包。也支持导入 JS/TS 工具、Bun 请求钩子、.bundle、*.bundle.js 和 ZIP。仅导入可信来源。")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        HStack(spacing: 10) {
-          Button {
-            model.pluginFilePickerIsVisible = true
-            showingLocalPluginImporter = true
-          } label: {
-            Label("导入插件", systemImage: "square.and.arrow.down")
+    .sheet(isPresented: $showingHelp) {
+      NavigationStack {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 16) {
+            Label(model.localState.title, systemImage: localStatusSymbol)
+              .font(.headline)
+              .accessibilityIdentifier("magpie.plugins.localStatus")
+            Text("安装与导入").font(.headline)
+            Text("插件页可安装 npm 包和公开 GitHub 插件；本机会校验依赖并打包。也支持导入 JS/TS 工具、Bun 请求钩子、.bundle、*.bundle.js 和 ZIP。仅导入可信来源。")
+            Text("格式与运行限制").font(.headline)
+            Text("独立 Bundle 最多 12 MiB。ZIP 最多 20 MiB、256 项，展开后最多 30 MiB，需自带依赖。支持工具、Provider API Key、模型列表、标准 HTTP 和兼容 OAuth。完整 Bun、桌面进程、原生 Node 模块及自定义 Fetch 插件仍需远程实例。")
           }
-          .buttonStyle(.bordered)
-          .disabled(model.localState != .running || model.isImportingLocalPlugin)
-          .accessibilityIdentifier("magpie.plugins.importLocal")
-          if model.isImportingLocalPlugin {
-            ProgressView("正在校验并打包")
-              .font(.caption)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding()
+        }
+        .magpiePage()
+        .navigationTitle("插件使用说明")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("完成") { showingHelp = false }
+              .accessibilityIdentifier("magpie.plugins.help.dismiss")
           }
         }
-        Text("独立 Bundle 最多 12 MiB。ZIP 最多 20 MiB、256 项，展开后最多 30 MiB，需自带依赖。支持工具、Provider API Key、模型列表、标准 HTTP 和兼容 OAuth。完整 Bun、桌面进程、原生 Node 模块及自定义 Fetch 插件仍需远程实例。")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(14)
-      .background(NativePalette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-      .padding(.horizontal)
-      .padding(.bottom, 8)
-
-      if model.pageIsRemote {
-        localPageUnavailable
-      } else {
-        NativeWebScreen(model: model, requestedView: "plugins")
-      }
+      .magpieSheet()
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
     }
     .sheet(isPresented: $showingLocalPluginImporter, onDismiss: {
       model.pluginFilePickerIsVisible = false
@@ -238,6 +226,22 @@ struct NativePluginsScreen: View {
         showingLocalPluginImporter = false
       }
     }
+    .modifier(NativeIncomingPluginModifier(model: model, inPluginsScreen: true))
+    .onChange(of: model.notice != nil && !model.incomingSheetActive && !showingHelp, initial: true) { _, visible in
+      showingNotice = visible
+    }
+    .onChange(of: model.selectedDocumentURL) { _, url in
+      if let url { shareItem = NativeShareItem(url: url) }
+    }
+    .sheet(item: $shareItem) { item in
+      NativeActivitySheet(items: [item.url])
+        .magpieSheet()
+        .presentationDetents([.medium, .large])
+    }
+    .sheet(item: $browserDestination) { item in
+      NativeBrowserScreen(url: item.url).ignoresSafeArea()
+    }
+    .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice, browserDestination: $browserDestination, inPluginsScreen: true))
   }
 
   private var localPageUnavailable: some View {
@@ -360,9 +364,56 @@ struct NativePluginsScreen: View {
   private func endpointHost(_ endpoint: String) -> String {
     URLComponents(string: endpoint)?.host ?? endpoint
   }
+}
 
-  private enum PluginMode: Hashable {
-    case local
-    case remote
+enum PluginMode: Hashable {
+  case local, remote
+}
+
+@MainActor
+struct NativePluginTools: ToolbarContent {
+  @ObservedObject var model: NativeHostModel
+  @Binding var mode: PluginMode
+  let showHelp: () -> Void
+  let openImporter: () -> Void
+  let chooseRemote: () -> Void
+  let close: () -> Void
+
+  var body: some ToolbarContent {
+    ToolbarItem(placement: .principal) {
+      Picker("插件模式", selection: $mode) {
+        Text("本机").tag(PluginMode.local)
+        Text("远程实例").tag(PluginMode.remote)
+      }
+      .pickerStyle(.segmented)
+      .frame(idealWidth: 144, maxWidth: 168)
+      .accessibilityIdentifier("magpie.plugins.mode")
+    }
+    if mode == .local {
+      ToolbarItem(placement: .topBarLeading) {
+        Button(action: showHelp) {
+          Label("插件使用说明", systemImage: "info.circle").labelStyle(.iconOnly)
+        }
+        .accessibilityIdentifier("magpie.plugins.help")
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        Button(action: openImporter) {
+          if model.isImportingLocalPlugin {
+            ProgressView()
+          } else {
+            Label("导入插件", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
+          }
+        }
+        .disabled(model.localState != .running || model.isImportingLocalPlugin)
+        .accessibilityLabel(model.isImportingLocalPlugin ? "正在校验并打包" : "导入插件")
+        .accessibilityIdentifier("magpie.plugins.importLocal")
+      }
+    }
+    ToolbarItem(placement: .confirmationAction) {
+      Button(action: close) {
+        Label("完成", systemImage: "checkmark").labelStyle(.iconOnly)
+      }
+      .accessibilityIdentifier("magpie.plugins.dismiss")
+    }
   }
 }

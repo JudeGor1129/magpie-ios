@@ -84,9 +84,10 @@ type iosNPMRegistryDocument struct {
 }
 
 type iosNPMRegistryMap struct {
-	Packages map[string]string `json:"packages"`
-	Specs    map[string]string `json:"specs,omitempty"`
-	Commits  map[string]string `json:"commits,omitempty"`
+	Fingerprint string            `json:"fingerprint,omitempty"`
+	Packages    map[string]string `json:"packages"`
+	Specs       map[string]string `json:"specs,omitempty"`
+	Commits     map[string]string `json:"commits,omitempty"`
 }
 
 func SetIOSNPMInstaller(installer func(context.Context, string) (string, string, error)) {
@@ -150,6 +151,13 @@ func RegisterIOSPackage(spec, root string) error {
 	}
 	oldRoot := mapping.Packages[name]
 	mapping.Packages[name] = root
+	if name == "@magpie-community/page-fingerprint" {
+		if _, ok := iosFingerprintRoots.LoadAndDelete(root); ok {
+			mapping.Fingerprint = root
+		} else if oldRoot != root {
+			mapping.Fingerprint = ""
+		}
+	}
 	b, err := json.MarshalIndent(mapping, "", "  ")
 	if err != nil {
 		return err
@@ -334,6 +342,9 @@ func RemoveIOSPackage(spec string) error {
 	} else {
 		oldRoot = mapping.Packages[name]
 		delete(mapping.Packages, name)
+		if mapping.Fingerprint == oldRoot {
+			mapping.Fingerprint = ""
+		}
 	}
 	encoded, err := json.MarshalIndent(mapping, "", "  ")
 	if err != nil {
@@ -599,8 +610,10 @@ func DownloadIOSGitPackage(ctx context.Context, spec string) (IOSPackageBundle, 
 	state.installed[key] = manifest.Version
 	state.locations[key] = "."
 	state.chain[key] = true
-	if err := state.installDependencies(ctx, manifest, manifest.Name, ".", 0); err != nil {
-		return IOSPackageBundle{}, err
+	if _, page := IOSPageEntry(iosNPMManifestMap(manifestData)); !page {
+		if err := state.installDependencies(ctx, manifest, manifest.Name, ".", 0); err != nil {
+			return IOSPackageBundle{}, err
+		}
 	}
 	parsedManifest := iosNPMManifestMap(manifestData)
 	return IOSPackageBundle{Commit: commit, Name: manifest.Name, Version: manifest.Version, Entry: entry, Files: state.files, Manifest: parsedManifest, ManifestData: manifestData}, nil
@@ -639,16 +652,21 @@ func DownloadIOSPackage(ctx context.Context, spec string) (IOSPackageBundle, err
 	if entry == "" {
 		return IOSPackageBundle{}, errors.New("npm package does not declare a JS or TS plugin entry")
 	}
-	return IOSPackageBundle{Name: name, Version: version, Entry: entry, Files: state.files, Manifest: parsed, ManifestData: manifestData}, nil
+	bundle := IOSPackageBundle{Name: name, Version: version, Entry: entry, Files: state.files, Manifest: parsed, ManifestData: manifestData}
+	if state.fingerprint {
+		iosRememberFingerprint(bundle)
+	}
+	return bundle, nil
 }
 
 type iosNPMResolveState struct {
-	files     map[string][]byte
-	installed map[string]string
-	locations map[string]string
-	chain     map[string]bool
-	bytes     int64
-	count     int
+	fingerprint bool
+	files       map[string][]byte
+	installed   map[string]string
+	locations   map[string]string
+	chain       map[string]bool
+	bytes       int64
+	count       int
 }
 
 func (s *iosNPMResolveState) clone() *iosNPMResolveState {
@@ -677,36 +695,33 @@ func iosNPMDependency(alias, requested string) (string, string, error) {
 }
 
 func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, string, error) {
-	if wanted == "" {
+	if wanted == "" || strings.EqualFold(wanted, "latest") {
 		wanted = "latest"
 	}
-	if strings.EqualFold(wanted, "latest") {
-		version, err := NPMLatest(ctx, name)
-		if err != nil {
+	base := "/" + npmPath(name)
+	if exactVersion.MatchString(wanted) || wanted == "latest" {
+		data, err := fetchNPM(ctx, name, base+"/"+url.PathEscape(wanted), 6<<20)
+		if err == nil {
+			var v iosNPMPackageVersion
+			if json.Unmarshal(data, &v) == nil && v.Version != "" {
+				if wanted != "latest" && wanted != v.Version {
+					return nil, "", errors.New("incorrect npm version")
+				}
+				if v.Dist.Tarball != "" {
+					return data, v.Version, nil
+				}
+				if wanted == "latest" && exactVersion.MatchString(v.Version) {
+					wanted = v.Version
+					if data, err = fetchNPM(ctx, name, base+"/"+wanted, 6<<20); err == nil {
+						return data, wanted, nil
+					}
+				}
+			}
+		} else if !errors.Is(err, errNotFound) {
 			return nil, "", err
 		}
-		wanted = version
 	}
-	if !iosNPMIsRange(wanted) {
-		if _, parseErr := semver.Parse(wanted); parseErr != nil {
-			data, err := fetchNPM(ctx, name, "/"+npmPath(name), 18<<20)
-			if err != nil {
-				return nil, "", err
-			}
-			var document iosNPMRegistryDocument
-			if err := json.Unmarshal(data, &document); err != nil {
-				return nil, "", err
-			}
-			version := document.DistTags[wanted]
-			if version == "" {
-				return nil, "", fmt.Errorf("npm dist-tag %q does not exist", wanted)
-			}
-			wanted = version
-		}
-		data, err := fetchNPM(ctx, name, "/"+npmPath(name)+"/"+url.PathEscape(wanted), 6<<20)
-		return data, wanted, err
-	}
-	data, err := fetchNPM(ctx, name, "/"+npmPath(name), 18<<20)
+	data, err := fetchNPM(ctx, name, base, 18<<20)
 	if err != nil {
 		return nil, "", err
 	}
@@ -714,8 +729,19 @@ func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, st
 	if err := json.Unmarshal(data, &document); err != nil {
 		return nil, "", err
 	}
-	if tagged := document.DistTags[wanted]; tagged != "" {
-		wanted = tagged
+	if !iosNPMIsRange(wanted) {
+		if !exactVersion.MatchString(wanted) {
+			tagged := document.DistTags[wanted]
+			if !exactVersion.MatchString(tagged) {
+				return nil, "", fmt.Errorf("npm dist-tag %q does not exist", wanted)
+			}
+			wanted = tagged
+		}
+		if raw := document.Versions[wanted]; len(raw) > 0 {
+			return raw, wanted, nil
+		}
+		data, err = fetchNPM(ctx, name, base+"/"+url.PathEscape(wanted), 6<<20)
+		return data, wanted, err
 	}
 	var selected json.RawMessage
 	var best semver.Version
@@ -786,24 +812,14 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 	if s.chain[key] {
 		return "", iosNPMPackageVersion{}, nil
 	}
-	metaBytes, selected, err := iosNPMResolveMetadata(ctx, name, wanted)
+	tarball, selected, err := iosPackageArchive(ctx, name, wanted, top)
 	if err != nil {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("cannot resolve npm package %s@%s: %w", name, wanted, err)
 	}
 	var manifest iosNPMPackageVersion
-	if err := json.Unmarshal(metaBytes, &manifest); err != nil || manifest.Version == "" || manifest.Name != name {
-		return "", iosNPMPackageVersion{}, fmt.Errorf("npm returned invalid metadata for %s@%s", name, wanted)
-	}
-	if manifest.Version != selected {
-		return "", iosNPMPackageVersion{}, fmt.Errorf("npm resolved %s@%s outside requested range %s", name, manifest.Version, wanted)
-	}
-	tarball, err := iosNPMTarball(ctx, name, manifest.Dist)
-	if err != nil {
-		return "", iosNPMPackageVersion{}, fmt.Errorf("cannot download %s@%s: %w", name, manifest.Version, err)
-	}
 	files, err := iosNPMTarballFiles(tarball)
 	if err != nil {
-		return "", iosNPMPackageVersion{}, fmt.Errorf("invalid npm tarball %s@%s: %w", name, manifest.Version, err)
+		return "", iosNPMPackageVersion{}, fmt.Errorf("invalid npm tarball %s@%s: %w", name, selected, err)
 	}
 	packageManifest, ok := files["package.json"]
 	manifest = iosNPMPackageVersion{}
@@ -812,6 +828,12 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 	}
 	if manifest.Version != selected {
 		return "", iosNPMPackageVersion{}, fmt.Errorf("npm tarball version %s does not match %s", manifest.Version, wanted)
+	}
+	if top && name == "@magpie-community/page-fingerprint" {
+		sum := sha512.Sum512(tarball)
+		if base64.StdEncoding.EncodeToString(sum[:]) == "BDLwfxSVxzv1UryMUDIulV8ZpkUm6ge4uJA75doDfl9zKnpZ/6kxPAAYRDcqF47D8D/haba02EqzzNrsw+ejqQ==" {
+			s.fingerprint = true
+		}
 	}
 	for relative, content := range files {
 		destination := path.Join(dir, relative)
@@ -827,6 +849,11 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 	}
 	s.installed[key] = manifest.Version
 	s.locations[key] = dir
+	if top {
+		if _, page := IOSPageEntry(iosNPMManifestMap(packageManifest)); page {
+			return manifest.Version, manifest, nil
+		}
+	}
 	s.chain[key] = true
 	if err := s.installDependencies(ctx, manifest, name, dir, depth); err != nil {
 		return "", iosNPMPackageVersion{}, err
@@ -1181,7 +1208,7 @@ func iosNPMTarballFiles(data []byte) (map[string][]byte, error) {
 		if nextErr != nil {
 			return nil, nextErr
 		}
-		if header.Typeflag == tar.TypeDir {
+		if header.Typeflag == tar.TypeDir || header.Typeflag == tar.TypeXGlobalHeader {
 			continue
 		}
 		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
@@ -1292,6 +1319,9 @@ func iosGitTarballFiles(data []byte) (map[string][]byte, error) {
 }
 
 func iosNPMModuleEntry(manifest map[string]json.RawMessage, files map[string][]byte) string {
+	if entry, ok := IOSPageEntry(manifest); ok {
+		return entry
+	}
 	if entry, only := IOSMiddlewareEntry(manifest, files); only {
 		return entry
 	}
@@ -1398,6 +1428,9 @@ func IOSModuleSource(source, relative string, loader api.Loader) (string, error)
 }
 
 func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName string) error {
+	if bundle.Name == "magpie-gptfree" {
+		return errors.New("GPTFree 依赖桌面子进程和独立服务，iOS 本机不支持。请切换到远程实例。")
+	}
 	if bundle.Name == "" || bundle.Version == "" || len(bundle.Files) == 0 || len(bundle.Files) > iosNPMFileLimit {
 		return errors.New("npm package bundle metadata is invalid")
 	}
@@ -1431,6 +1464,9 @@ func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName st
 		if err := os.WriteFile(filepath.Join(staging, filepath.FromSlash(relative)), data, 0600); err != nil {
 			return err
 		}
+	}
+	if _, page := IOSPageEntry(bundle.Manifest); page {
+		return PrepareIOSPage(staging, bundle.Manifest, bundle.Files)
 	}
 	entry, err := safeIOSPackagePath(strings.TrimPrefix(bundle.Entry, "./"))
 	if err != nil {
@@ -1501,6 +1537,11 @@ func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName st
 		Plugins:       []api.Plugin{pluginFiles},
 	})
 	if len(result.Errors) != 0 {
+		for _, message := range result.Errors {
+			if strings.Contains(message.Text, "child_process") {
+				return errors.New("此插件依赖 child_process，iOS 本机不能启动桌面子进程。请切换到远程实例。")
+			}
+		}
 		return fmt.Errorf("cannot bundle npm plugin: %s", strings.TrimSpace(result.Errors[0].Text))
 	}
 	if len(result.OutputFiles) != 1 || len(result.OutputFiles[0].Contents) == 0 || len(result.OutputFiles[0].Contents) > 12<<20 || !utf8.Valid(result.OutputFiles[0].Contents) || bytes.IndexByte(result.OutputFiles[0].Contents, 0) >= 0 {

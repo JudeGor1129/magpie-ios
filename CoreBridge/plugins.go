@@ -342,6 +342,9 @@ func iosPackageEntryPath(value string) (string, error) {
 }
 
 func resolveIOSPackageEntry(manifest map[string]json.RawMessage, files map[string][]byte) (string, error) {
+	if entry, page := plugin.IOSPageEntry(manifest); page {
+		return entry, nil
+	}
 	var exports map[string]json.RawMessage
 	var exportString string
 	if raw, exists := manifest["exports"]; exists {
@@ -610,6 +613,9 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 		if err := writeIOSBundleFile(staging, name, data); err != nil {
 			return fmt.Errorf("无法安全展开 ZIP 插件包：%w", err)
 		}
+	}
+	if _, page := plugin.IOSPageEntry(bundle.manifest); page {
+		return plugin.PrepareIOSPage(staging, bundle.manifest, bundle.files)
 	}
 	outputName := iosPluginBundleEntry
 	for suffix := 0; ; suffix++ {
@@ -935,6 +941,9 @@ func installIOSMarketplacePlugin(ctx context.Context, spec string) (string, stri
 	root, err := writeIOSMarketplacePluginBundle(bundle)
 	if err != nil {
 		return "", "", err
+	}
+	if _, page := plugin.IOSPageEntry(manifest); page {
+		return root, bundle.Commit, nil
 	}
 	if file, middlewareOnly := plugin.Middleware(root); middlewareOnly {
 		if err := middleware.ValidateMobile(file); err != nil {

@@ -26,8 +26,33 @@ extension View {
     self
       .scrollContentBackground(.hidden)
       .background(NativePalette.background.ignoresSafeArea())
-      .toolbarBackground(NativePalette.background, for: .navigationBar, .tabBar)
-      .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+  }
+
+  @ViewBuilder
+  func magpieWebEdges() -> some View {
+    if #available(iOS 26.0, *) {
+      self.backgroundExtensionEffect()
+    } else {
+      self
+    }
+  }
+
+  @ViewBuilder
+  func magpieFloatingControl() -> some View {
+    if #available(iOS 26.0, *) {
+      self.glassEffect(.regular.interactive(), in: Circle())
+    } else {
+      self.background(.regularMaterial, in: Circle())
+    }
+  }
+
+  @ViewBuilder
+  func magpieTabBehavior() -> some View {
+    if #available(iOS 26.0, *) {
+      self.tabBarMinimizeBehavior(.onScrollDown)
+    } else {
+      self
+    }
   }
 
   func magpieSheet() -> some View {

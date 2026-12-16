@@ -46,7 +46,7 @@ struct NativeRootPresentationStateModifier: ViewModifier {
         showingNotice = visible
       }
       .onChange(of: model.selectedDocumentURL) { _, value in
-        if let value {
+        if let value, !model.pluginScreenIsVisible {
           shareItem = NativeShareItem(url: value)
         }
       }
@@ -168,6 +168,7 @@ struct NativeRootAlertsModifier: ViewModifier {
   @ObservedObject var model: NativeHostModel
   @Binding var showingNotice: Bool
   @Binding var browserDestination: NativeBrowserDestination?
+  var inPluginsScreen = false
 
   func body(content: Content) -> some View {
     content
@@ -249,7 +250,7 @@ struct NativeRootAlertsModifier: ViewModifier {
   }
 
   private var externalDialogBinding: Binding<Bool> {
-    Binding(get: { model.pendingExternalURL != nil }, set: { isPresented in
+    Binding(get: { model.pluginScreenIsVisible == inPluginsScreen && model.pendingExternalURL != nil }, set: { isPresented in
       if !isPresented { model.cancelExternalURL() }
     })
   }

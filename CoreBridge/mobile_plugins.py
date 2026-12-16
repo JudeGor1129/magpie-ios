@@ -37,6 +37,17 @@ def apply(root: Path) -> None:
   (plugins / 'mobile_git_test.go').write_text((overlay / 'mobile_git_test.go').read_text())
   (plugins / 'mobile_discovery_test.go').write_text((overlay / 'mobile_discovery_test.go').read_text())
   (gui / 'mobile_market_gui_test.go').write_text((overlay / 'mobile_market_gui_test.go').read_text())
+  for filename in ('mobile_pages.go', 'mobile_pages_test.go', 'mobile_pages_gui.go', 'mobile_pages_gui_test.go'):
+    destination = gui if '_gui' in filename else plugins
+    (destination / filename).write_text((overlay / filename).read_text())
+  edit(plugins / 'mobile_provider.go', 'if _, only := Middleware(spec); only {', 'if w, only := Window(spec); w != nil && (only || w.Page != nil && w.Page.Service != nil) { return "", false }\n\tif _, only := Middleware(spec); only {')
+  hooks = plugins / 'mobile_hooks.go'
+  for source, replacement in [('!mobileFile(e.Spec) || MobileKind(e.Spec) != "hooks"', 'iosPageHook(e.Spec) == ""'), ('mobileOpen(ctx, e.Spec)', 'mobileOpen(ctx, iosPageHook(e.Spec))'), ('mobileOpen(deadline, e.Spec)', 'mobileOpen(deadline, iosPageHook(e.Spec))')]:
+    hooks.write_text(hooks.read_text().replace(source, replacement))
+  pages = gui / 'pluginpage.go'
+  edit(pages, 'if strings.HasPrefix(rel, pageServicePath) {', 'if page != nil && page.service != nil && mobilePageService(rw, r, page, rel) { return }\n\tif strings.HasPrefix(rel, pageServicePath) {')
+  edit(pages, 'if hosted && rel == entry {', 'if hosted && rel == entry && !mobilePageInstalled(dir) {')
+  edit(pages, 'if web && out[i].servicePort() > 0 {', 'if (web || mobilePageInstalled(out[i].dir)) && out[i].servicePort() > 0 {')
   edit(plugins / 'providers.go', 'ctx.Err() == nil && (Running() || HasBun())', 'ctx.Err() == nil && (HasMobileBundle() || Running() || HasBun())')
   edit(root / 'internal/provider/plugin_relist.go', '!plugin.Running() && !plugin.HasBun()', '!plugin.HasMobileBundle() && !plugin.Running() && !plugin.HasBun()')
   gateway: Path = plugins / 'gateway.go'

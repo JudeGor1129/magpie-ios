@@ -23,6 +23,10 @@ curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST
 curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_GITHUB_TGZ" 'https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139'
 export MAGPIE_TEST_WORKBUDDY_TGZ="$RUNNER_TEMP/workbuddy-0.2.75.tgz"
 curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_WORKBUDDY_TGZ" 'https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.75.tgz'
+export MAGPIE_TEST_FINGERPRINT_TGZ="$RUNNER_TEMP/magpie-community-page-fingerprint-0.2.7.tgz"
+export MAGPIE_TEST_FINGERPRINT_ORIGINAL_TGZ="$RUNNER_TEMP/magpie-fingerprint-0.2.0.tgz"
+curl -fsSL --retry 3 --max-time 90 -o "$MAGPIE_TEST_FINGERPRINT_TGZ" https://raw.githubusercontent.com/magpie-community/plugins/dist/tgz/magpie-community-page-fingerprint-0.2.7.tgz
+curl -fsSL --retry 3 --max-time 90 -o "$MAGPIE_TEST_FINGERPRINT_ORIGINAL_TGZ" https://github.com/KaranocaVe/magpie-fingerprint/releases/download/v0.2.0/magpie-fingerprint-0.2.0.tgz
 test_failure=0
 (
   cd build/core/source
@@ -100,6 +104,11 @@ required: set[str] = {
   'TestMobileZlibLimits',
   'TestMobileZlibRuntime',
   'TestIOSNPMWorkBuddyDiscovery',
+  'TestIOSNPMPageFingerprintDist',
+  'TestIOSNPMPageFingerprintOriginal',
+  'TestMobileMarketPageLifecycle',
+  'TestIOSNPMDesktopServiceUnsupported',
+
   'TestIOSGitHubArchiveStripsSingleRoot',
   'TestIOSGitHubArchiveRejectsSymlinks',
   'TestIOSGitHubPackageNameResolvesRegisteredBundle',

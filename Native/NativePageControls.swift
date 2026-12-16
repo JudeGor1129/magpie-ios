@@ -113,6 +113,38 @@ final class NativePageControls: ObservableObject {
         body.web.window > #side {
           display: none !important;
         }
+        body.web.window #view-providers { padding-bottom: 0; scroll-padding-bottom: 50px; }
+        body.web.window #view-providers .after-list {
+          bottom: 0; margin: 0; padding: 3px 4px; background: var(--ground);
+        }
+        body.web.window #view-providers .after-list::before { inset: -1px -12px 0; mask-image: none; -webkit-mask-image: none; }
+        body.web.window #addProvider { min-height: 44px; padding: 0 8px; }
+        body.web.window #view-plugins { padding-top: 0; scroll-padding-bottom: 64px; }
+        body.web.window #view-plugins .pm-head {
+          top: 0; margin: 0; padding: 4px 0 7px; background: var(--ground); gap: 6px 10px;
+        }
+        body.web.window #view-plugins .pm-head::before { inset: 0 -12px; border-radius: 0; }
+        body.web.window #view-plugins .pm-manual { padding: 6px; margin: 0; gap: 4px; }
+        body.web.window #view-plugins .pm-manual::before { top: -4px; }
+        body.web.window #view-plugins :is(.pm-find input,.pm-minput,.pm-reg-input) { font-size: 16px; }
+        body.web.window #view-plugins :is(.pm-find,.pm-minput) { height: 38px; border-radius: 11px; }
+        body.web.window #view-plugins :is(.pm-mrow button,.pm-mirror,.lib-tabs .opt,.pm-act) { min-height: 36px; }
+        body.web.window #view-plugins :is(.pm-hero,.pm-rank,.pm-list,.pm-row,.pm-rec,.pm-bar) { min-width: 0; max-width: 100%; }
+        body.web.window #view-plugins :is(.pm-md,.pm-meta,.pm-desc,.pm-fact .v) { overflow-wrap: anywhere; min-width: 0; }
+        body.web.window #view-plugins :is(.pm-md pre,.pm-md table) { max-width: 100%; overflow: auto; display: block; }
+        @media (max-width: 580px) {
+          body.web.window #view-plugins .pm-find { flex: 1 1 100%; width: 100%; }
+          body.web.window #view-plugins .pm-mlabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+          body.web.window #view-plugins .pm-hero { padding: 12px; }
+          body.web.window #view-plugins .pm-act::before { top: -4px; bottom: -4px; }
+          body.web.window #view-plugins .pm-mrow { flex: 1 1 100%; gap: 6px; }
+          body.web.window #view-plugins .pm-minput { font-family: inherit; }
+          body.web.window #view-plugins .pm-minput::placeholder { font-size: 13px; }
+        }
+        @media (max-height: 440px) {
+          body.web.window #view-plugins :is(.pm-head,.pm-manual) { position: relative; }
+          body.web.window #view-plugins { scroll-padding: 6px; }
+        }
       `
       root.appendChild(style)
     }

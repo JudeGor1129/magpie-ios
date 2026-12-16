@@ -16,8 +16,7 @@ struct NativeRootView: View {
     rootTabs
       .tint(.indigo)
       .background(NativePalette.background.ignoresSafeArea())
-      .toolbarBackground(NativePalette.background, for: .tabBar)
-      .toolbarBackground(.visible, for: .tabBar)
+      .magpieTabBehavior()
       .modifier(NativeRootLifecycleModifier(model: model))
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
       .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem, browserDestination: $browserDestination))
@@ -54,6 +53,7 @@ struct NativeRootView: View {
         if let pluginPageSnapshot {
           model.restorePage(pluginPageSnapshot)
         }
+        model.pluginScreenIsVisible = false
         pluginPageSnapshot = nil
       }) {
         NativePluginsScreen(model: model)

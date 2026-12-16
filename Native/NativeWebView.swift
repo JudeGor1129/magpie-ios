@@ -7,7 +7,9 @@ struct NativeWebScreen: View {
   @ObservedObject var model: NativeHostModel
   var requestedView: String
   var onOpenPlugins: (() -> Void)? = nil
+  var pluginTools: NativePluginTools? = nil
 
+  @State private var immersive = false
   @State private var showingBrowser: Bool = false
   @State private var showingContinuation: Bool = false
   @State private var showingUsage: Bool = false
@@ -32,9 +34,13 @@ struct NativeWebScreen: View {
       ZStack {
         NativePalette.background.ignoresSafeArea()
         if model.pageURL != nil {
-          NativeMagpieWebView(model: model, pageControls: pageControls)
-            .id(model.pageDataStoreIdentifier)
-            .accessibilityIdentifier("magpie.web")
+          GeometryReader { area in
+            NativeMagpieWebView(model: model, pageControls: pageControls, inPlugins: pluginTools != nil)
+              .id(model.pageDataStoreIdentifier)
+              .frame(width: area.size.width, height: area.size.height)
+              .accessibilityIdentifier("magpie.web")
+          }
+          .magpieWebEdges()
           if hasPageFailure {
             ContentUnavailableView {
               Label("页面未能加载", systemImage: "exclamationmark.triangle")
@@ -68,144 +74,31 @@ struct NativeWebScreen: View {
       .navigationTitle(pageTitle)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            Text(pageTitle)
-              .font(.headline)
-              .lineLimit(1)
-              .minimumScaleFactor(0.8)
-              .contentTransition(.opacity)
-              .animation(navigationAnimation, value: pageTitle)
-              .accessibilityIdentifier("magpie.web.pageTitle")
-              .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 4) {
-              Circle()
-                .fill(statusColor)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
-              Text(model.currentPageStatus)
-                .accessibilityIdentifier("magpie.web.serviceStatus")
-                .layoutPriority(1)
-              Text("·")
-                .accessibilityHidden(true)
-              Text(pageStatusSummary)
-                .foregroundStyle(hasPageFailure ? Color.red : Color.secondary)
-                .accessibilityLabel(model.pageMessage)
-                .accessibilityIdentifier("magpie.web.pageStatus")
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-          }
-          .accessibilityElement(children: .contain)
-        }
-        ToolbarItem(placement: .topBarLeading) {
-          Menu {
-            Section("切换实例") {
-              Button {
-                if model.pageIsRemote || hasPageFailure { model.openLocalView(requestedView) }
-              } label: {
-                Label("本机 Magpie", systemImage: model.pageIsRemote ? "iphone" : "checkmark")
-              }
-              ForEach(NativeConnection.visible(model.remoteConnections, activeID: model.pageDataStoreIdentifier, filter: "")) { connection in
-                Button {
-                  if connection.id != model.pageDataStoreIdentifier || hasPageFailure {
-                    _ = model.openRemote(connection, requestedView: requestedView)
-                  }
-                } label: {
-                  Label(connection.name, systemImage: connection.id == model.pageDataStoreIdentifier ? "checkmark" : "network")
-                }
-              }
-            }
-            Section("常用") {
-              Button {
-                showingUsage = true
-              } label: {
-                Label("用量速览", systemImage: "chart.bar.xaxis")
-              }
-              .disabled(model.pageURL == nil || model.pageIsLoading || hasPageFailure)
-              .accessibilityIdentifier("magpie.web.usageSummary")
-              if #available(iOS 26.0, *), !model.pageIsRemote {
-                Button {
-                  showingContinuation = true
-                } label: {
-                  Label("锁屏处理", systemImage: "lock.iphone")
-                }
-                .accessibilityIdentifier("magpie.web.continuation")
-              }
-              Button {
-                pageControls.perform(.refresh, model: model)
-              } label: {
-                Label("刷新当前页数据", systemImage: "arrow.clockwise")
-              }
-              .disabled(model.pageURL == nil || model.pageIsLoading)
-              .accessibilityIdentifier("magpie.web.refreshData")
-              Button {
-                pageControls.perform(.search, model: model)
-              } label: {
-                Label("查找设置", systemImage: "magnifyingglass")
-              }
-              .disabled(model.pageURL == nil || model.pageIsLoading)
-              Button {
-                pageControls.perform(.back, model: model)
-              } label: {
-                Label(NativePageCommand.back.title, systemImage: "chevron.backward")
-              }
-              .disabled(model.pageURL == nil || model.pageIsLoading)
-              .accessibilityIdentifier("magpie.web.back")
-              Button {
-                showingBrowser = true
-              } label: {
-                Label("内置浏览器", systemImage: "safari")
-              }
-              .accessibilityIdentifier("magpie.web.browser")
-            }
-            Section("页面") {
-              ForEach(NativePageCommand.pages(isRemote: model.pageIsRemote), id: \.self) { page in
-                pageButton(page)
-              }
-              pageButton(.settings)
-            }
-          } label: {
-            HStack(spacing: 3) {
-              Text(model.instanceLabel)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 80, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-              Image(systemName: "chevron.down")
-                .font(.caption2.weight(.semibold))
-            }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-          }
-          .accessibilityLabel("\(model.instanceLabel)，切换实例与页面")
-          .accessibilityIdentifier("magpie.web.instanceMenu")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-          Button {
-            model.reloadPage()
-          } label: {
-            Group {
-              if model.pageIsLoading {
-                ProgressView()
-              } else {
-                Image(systemName: "arrow.clockwise")
-              }
-            }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-          }
-          .accessibilityLabel("刷新")
-          .accessibilityValue(model.pageIsLoading ? "正在加载" : "")
-          .accessibilityIdentifier("magpie.web.refresh")
-          .disabled(model.pageURL == nil || model.pageIsLoading)
+        instanceMenu
+        if let pluginTools {
+          pluginTools
+        } else {
+          pageHeading
+          reloadTool
         }
       }
-      .toolbarBackground(NativePalette.background, for: .navigationBar, .tabBar)
-      .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+      .toolbar(immersive ? .hidden : .automatic, for: .navigationBar, .tabBar)
+      .overlay(alignment: .topTrailing) {
+        if immersive {
+          Button {
+            withAnimation(navigationAnimation) { immersive = false }
+          } label: {
+            Image(systemName: "arrow.down.right.and.arrow.up.left")
+              .frame(width: 44, height: 44)
+              .contentShape(Circle())
+              .magpieFloatingControl()
+          }
+          .accessibilityLabel("退出全屏")
+          .accessibilityIdentifier("magpie.web.exitFullscreen")
+          .padding(8)
+          .transition(.scale.combined(with: .opacity))
+        }
+      }
       .sheet(isPresented: $showingContinuation) {
         NavigationStack {
           Form {
@@ -247,6 +140,184 @@ struct NativeWebScreen: View {
       }
     }
     .accessibilityIdentifier("magpie.web")
+  }
+
+  private var pageHeading: some ToolbarContent {
+    ToolbarItem(placement: .principal) {
+      VStack(spacing: 1) {
+        Text(pageTitle)
+          .font(.headline)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .contentTransition(.opacity)
+          .animation(navigationAnimation, value: pageTitle)
+          .accessibilityIdentifier("magpie.web.pageTitle")
+          .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 4) {
+          Circle()
+            .fill(statusColor)
+            .frame(width: 5, height: 5)
+            .accessibilityHidden(true)
+          Text(model.currentPageStatus)
+            .accessibilityIdentifier("magpie.web.serviceStatus")
+            .layoutPriority(1)
+          Text("·")
+            .accessibilityHidden(true)
+          Text(pageStatusSummary)
+            .foregroundStyle(hasPageFailure ? Color.red : Color.secondary)
+            .accessibilityLabel(model.pageMessage)
+            .accessibilityIdentifier("magpie.web.pageStatus")
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+      }
+      .accessibilityElement(children: .contain)
+    }
+  }
+
+  private var reloadTool: some ToolbarContent {
+    ToolbarItem(placement: .topBarTrailing) {
+      Button {
+        model.reloadPage()
+      } label: {
+        Group {
+          if model.pageIsLoading {
+            ProgressView()
+          } else {
+            Image(systemName: "arrow.clockwise")
+          }
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .accessibilityLabel("刷新")
+      .accessibilityValue(model.pageIsLoading ? "正在加载" : "")
+      .accessibilityIdentifier("magpie.web.refresh")
+      .disabled(model.pageURL == nil || model.pageIsLoading)
+    }
+  }
+
+  private var instanceMenu: some ToolbarContent {
+    ToolbarItem(placement: .topBarLeading) {
+      Menu {
+        if let pluginTools {
+          Section("\(pageTitle) · \(model.instanceLabel) · \(model.currentPageStatus)") {
+            Button {
+              model.reloadPage()
+            } label: {
+              Label("刷新网页", systemImage: "arrow.clockwise")
+            }
+            .disabled(model.pageURL == nil || model.pageIsLoading)
+            .accessibilityIdentifier("magpie.web.refresh")
+            if model.pageIsRemote {
+              Button(action: pluginTools.chooseRemote) {
+                Label("选择远程实例", systemImage: "network")
+              }
+            }
+          }
+        }
+        Section("切换实例") {
+          Button {
+            if model.pageIsRemote || hasPageFailure { model.openLocalView(requestedView) }
+          } label: {
+            Label("本机 Magpie", systemImage: model.pageIsRemote ? "iphone" : "checkmark")
+          }
+          ForEach(NativeConnection.visible(model.remoteConnections, activeID: model.pageDataStoreIdentifier, filter: "")) { connection in
+            Button {
+              if connection.id != model.pageDataStoreIdentifier || hasPageFailure {
+                _ = model.openRemote(connection, requestedView: requestedView)
+              }
+            } label: {
+              Label(connection.name, systemImage: connection.id == model.pageDataStoreIdentifier ? "checkmark" : "network")
+            }
+          }
+        }
+        Section("常用") {
+          Button {
+            withAnimation(navigationAnimation) { immersive = true }
+          } label: {
+            Label("全屏浏览", systemImage: "arrow.up.left.and.arrow.down.right")
+          }
+          .accessibilityIdentifier("magpie.web.enterFullscreen")
+          Button {
+            showingUsage = true
+          } label: {
+            Label("用量速览", systemImage: "chart.bar.xaxis")
+          }
+          .disabled(model.pageURL == nil || model.pageIsLoading || hasPageFailure)
+          .accessibilityIdentifier("magpie.web.usageSummary")
+          if #available(iOS 26.0, *), !model.pageIsRemote {
+            Button {
+              showingContinuation = true
+            } label: {
+              Label("锁屏处理", systemImage: "lock.iphone")
+            }
+            .accessibilityIdentifier("magpie.web.continuation")
+          }
+          Button {
+            pageControls.perform(.refresh, model: model)
+          } label: {
+            Label("刷新当前页数据", systemImage: "arrow.clockwise")
+          }
+          .disabled(model.pageURL == nil || model.pageIsLoading)
+          .accessibilityIdentifier("magpie.web.refreshData")
+          Button {
+            pageControls.perform(.search, model: model)
+          } label: {
+            Label("查找设置", systemImage: "magnifyingglass")
+          }
+          .disabled(model.pageURL == nil || model.pageIsLoading)
+          Button {
+            pageControls.perform(.back, model: model)
+          } label: {
+            Label(NativePageCommand.back.title, systemImage: "chevron.backward")
+          }
+          .disabled(model.pageURL == nil || model.pageIsLoading)
+          .accessibilityIdentifier("magpie.web.back")
+          Button {
+            showingBrowser = true
+          } label: {
+            Label("内置浏览器", systemImage: "safari")
+          }
+          .accessibilityIdentifier("magpie.web.browser")
+        }
+        Section("页面") {
+          ForEach(NativePageCommand.pages(isRemote: model.pageIsRemote), id: \.self) { page in
+            pageButton(page)
+          }
+          pageButton(.settings)
+        }
+      } label: {
+        if pluginTools != nil {
+          Image(systemName: "ellipsis")
+            .overlay(alignment: .topTrailing) {
+              Circle().fill(statusColor).frame(width: 6, height: 6).offset(x: 4, y: -6)
+            }
+        } else {
+          instanceLabel
+        }
+      }
+      .accessibilityLabel("\(model.instanceLabel)，切换实例与页面")
+      .accessibilityValue("\(pageTitle)，\(model.currentPageStatus)，\(pageStatusSummary)")
+      .accessibilityIdentifier("magpie.web.instanceMenu")
+    }
+  }
+
+  private var instanceLabel: some View {
+    HStack(spacing: 3) {
+      Text(model.instanceLabel)
+        .font(.subheadline.weight(.medium))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: 80, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+      Image(systemName: "chevron.down")
+        .font(.caption2.weight(.semibold))
+    }
+    .frame(minWidth: 44, minHeight: 44)
+    .contentShape(Rectangle())
   }
 
   private func pageButton(_ page: NativePageCommand) -> some View {
@@ -304,10 +375,11 @@ struct NativeWebScreen: View {
 private struct NativeMagpieWebView: UIViewRepresentable {
   @ObservedObject var model: NativeHostModel
   @ObservedObject var pageControls: NativePageControls
+  let inPlugins: Bool
   private static let nativeShellScript = NativePageControls.shellScript
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(model: model, pageControls: pageControls)
+    Coordinator(model: model, pageControls: pageControls, inPlugins: inPlugins)
   }
 
   func makeUIView(context: Context) -> WKWebView {
@@ -329,7 +401,9 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     webView.navigationDelegate = context.coordinator
     webView.uiDelegate = context.coordinator
     webView.allowsBackForwardNavigationGestures = true
-    webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+    webView.scrollView.contentInsetAdjustmentBehavior = .never
+    webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+    webView.scrollView.keyboardDismissMode = .interactive
     webView.isOpaque = false
     webView.backgroundColor = NativePalette.uiBackground
     webView.scrollView.backgroundColor = NativePalette.uiBackground
@@ -340,6 +414,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
   }
 
   func updateUIView(_ webView: WKWebView, context: Context) {
+    guard inPlugins == model.pluginScreenIsVisible else { return }
     context.coordinator.update(url: model.pageURL, reloadRevision: model.pageReloadRevision)
   }
 
@@ -355,7 +430,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
   @MainActor
   final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIDocumentPickerDelegate, UINavigationControllerDelegate {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-      guard message.frameInfo.isMainFrame, let model, let view = webView,
+      guard isActive, message.frameInfo.isMainFrame, let model, let view = webView,
             message.webView === view, pageControls?.webView === view,
             instance == model.pageDataStoreIdentifier,
             let url = message.frameInfo.request.url, isTrustedOrigin(url),
@@ -381,7 +456,10 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     private weak var pageControls: NativePageControls?
     private let instance: UUID?
 
-    init(model: NativeHostModel, pageControls: NativePageControls) {
+    private let inPlugins: Bool
+
+    init(model: NativeHostModel, pageControls: NativePageControls, inPlugins: Bool) {
+      self.inPlugins = inPlugins
       self.model = model
       self.pageControls = pageControls
       instance = model.pageDataStoreIdentifier
@@ -392,6 +470,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
       firstFrame.attach(webView)
       progressObservation = webView.observe(\.estimatedProgress, options: [.initial, .new]) { [weak self] view, _ in
         Task { @MainActor [weak self] in
+          guard self?.isActive == true else { return }
           self?.model?.pageProgressDidChange(view.estimatedProgress)
         }
       }
@@ -410,7 +489,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-      guard self.webView === webView, let model else { return }
+      guard isActive, self.webView === webView, let model else { return }
       firstFrame.protect()
       guard !recoveredTermination else {
         model.pageDidFail(NSError(domain: "MagpieWebContent", code: 1))
@@ -429,7 +508,7 @@ private struct NativeMagpieWebView: UIViewRepresentable {
 
     private var isActive: Bool {
       guard let webView, let model else { return false }
-      return pageControls?.webView === webView && instance == model.pageDataStoreIdentifier
+      return inPlugins == model.pluginScreenIsVisible && pageControls?.webView === webView && instance == model.pageDataStoreIdentifier
         && lastRequestedURL == model.pageURL && lastReloadRevision == model.pageReloadRevision
     }
 
@@ -442,10 +521,12 @@ private struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      guard isActive else { return }
       model?.pageDidFail(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+      guard isActive else { return }
       model?.pageDidFail(error)
     }
 
