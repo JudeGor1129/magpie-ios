@@ -258,6 +258,8 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 		default:
 			return moejs.Undefined(), errMobile
 		}
+	case "zlib":
+		return mobileZlibIO(stringAt)
 	case "time":
 		return moejs.Int(time.Since(mobileStart).Nanoseconds()), nil
 	case "randomHex":

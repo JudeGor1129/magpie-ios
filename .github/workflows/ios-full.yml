@@ -44,7 +44,7 @@ env:
 jobs:
   unsigned:
     name: Test and package unsigned device IPA
-    runs-on: ${{ github.run_attempt == 1 && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ github.run_attempt == 2 && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     steps:
       - name: Check out the triggering commit without persisting a token

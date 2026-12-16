@@ -357,8 +357,127 @@ const mobileFSPromises = Object.freeze({
   realpath:async (...args)=>mobileFS.realpathSync(...args)
 })
 const process = Object.freeze({platform:'ios',arch:'arm64',cwd:()=>'/data',env:Object.freeze({})})
+const mobileZlib = (() => {
+  const limit = 2 << 20
+  const constants = Object.freeze({
+    Z_NO_COMPRESSION: 0, Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_DEFAULT_COMPRESSION: -1,
+    Z_DATA_ERROR: -3, Z_FINISH: 4, BROTLI_PARAM_QUALITY: 1
+  })
+  const tooLarge = () => Object.assign(new RangeError('zlib buffer limit exceeded'), {code:'ERR_BUFFER_TOO_LARGE'})
+  const encode = (input, remaining = limit) => {
+    let bytes
+    if (typeof input === 'string') {
+      if (input.length > remaining) throw tooLarge()
+      bytes = Buffer.from(input)
+    } else if (input instanceof ArrayBuffer) bytes = new Uint8Array(input)
+    else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+    else throw new TypeError('Expected a string, ArrayBuffer or ArrayBuffer view')
+    if (bytes.length > remaining) throw tooLarge()
+    if (typeof bytes.toHex === 'function') return bytes.toHex()
+    const parts = []
+    for (let i = 0; i < bytes.length; i += 8192) parts.push(mobileHex(bytes.subarray(i, i + 8192)))
+    return parts.join('')
+  }
+  const run = (op, hex, options = {}) => {
+    if (!options || typeof options !== 'object') throw new TypeError('Invalid zlib options')
+    const brotli = op === 'brotliCompress'
+    const level = brotli ? options.params?.[constants.BROTLI_PARAM_QUALITY] : options.level
+    const max = options.maxOutputLength === undefined ? limit : options.maxOutputLength
+    if (!Number.isSafeInteger(max) || max < 1) throw new RangeError('Invalid maxOutputLength')
+    if (level !== undefined && (!Number.isInteger(level) || level < (brotli ? 0 : -1) || level > (brotli ? 11 : 9))) throw new RangeError('Invalid compression level')
+    if (options.dictionary != null || options.info || (options.finishFlush !== undefined && options.finishFlush !== constants.Z_FINISH)) throw new Error('Unsupported zlib option')
+    const raw = mobileIO('zlib', op, hex, String(level ?? -1), String(Math.min(max, limit)))
+    if (raw === '!ERR_BUFFER_TOO_LARGE') throw tooLarge()
+    if (raw.startsWith('!')) throw Object.assign(new Error('Invalid compressed data'), {code:raw.slice(1)})
+    const result = Buffer.alloc(raw.length / 2)
+    if (typeof result.setFromHex === 'function') result.setFromHex(raw)
+    else for (let i = 0; i < raw.length; i += 16384) result.set(Buffer.from(raw.slice(i, i + 16384), 'hex'), i / 2)
+    return result
+  }
+  const api = {constants, ...constants}
+  for (const op of ['gzip','gunzip','deflate','inflate','deflateRaw','inflateRaw','unzip','brotliCompress','brotliDecompress']) {
+    api[op + 'Sync'] = (input, options) => run(op, encode(input), options)
+    api[op] = (input, options, callback) => {
+      if (typeof options === 'function') { callback = options; options = undefined }
+      if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+      Promise.resolve().then(() => api[op + 'Sync'](input, options)).then(value => callback(null, value), callback)
+    }
+  }
+  api.createGunzip = options => {
+    const parts = [], listeners = Object.create(null)
+    let remaining = limit, ended = false, output, failure, finish
+    const ready = new Promise(resolve => { finish = resolve })
+    const emit = (event, value) => {
+      for (const fn of (listeners[event] || []).slice()) fn(value)
+    }
+    const stream = {
+      on(event, fn) {
+        if (!listeners[event]) listeners[event] = []
+        listeners[event].push(fn)
+        return stream
+      },
+      once(event, fn) {
+        const one = value => { stream.removeListener(event, one); fn(value) }
+        return stream.on(event, one)
+      },
+      removeListener(event, fn) {
+        if (listeners[event]) listeners[event] = listeners[event].filter(item => item !== fn)
+        return stream
+      },
+      write(chunk) {
+        if (ended) throw new Error('write after end')
+        try {
+          const part = encode(chunk, remaining)
+          if (part.length) parts.push(part)
+          remaining -= part.length / 2
+          return true
+        } catch (error) {
+          stream.destroy(error)
+          return false
+        }
+      },
+      end(chunk) {
+        if (ended || (chunk != null && !stream.write(chunk))) return stream
+        try { output = run('gunzip', parts.join(''), options) }
+        catch (error) { return stream.destroy(error) }
+        parts.length = 0
+        ended = true
+        finish()
+        if (output.length) emit('data', output)
+        emit('finish')
+        emit('end')
+        return stream
+      },
+      destroy(error) {
+        if (ended) return stream
+        ended = true
+        failure = error
+        parts.length = 0
+        finish()
+        if (error) emit('error', error)
+        emit('close')
+        return stream
+      },
+      [Symbol.asyncIterator]() {
+        let offset = 0
+        return {async next() {
+          await ready
+          if (failure) throw failure
+          if (!output || offset >= output.length) return {done:true}
+          const start = offset
+          offset = Math.min(start + 16384, output.length)
+          return {done:false, value:output.subarray(start, offset)}
+        }}
+      }
+    }
+    return stream
+  }
+  return Object.freeze(api)
+})()
+
 const require = name => {
   const core = name.startsWith('node:') ? name.slice(5) : name
+  if (core === 'zlib') return mobileZlib
   if (core === 'fs') return mobileFS
   if (core === 'fs/promises') return mobileFSPromises
   if (core === 'path' || core === 'path/posix') return mobilePath

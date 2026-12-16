@@ -20,6 +20,12 @@ def apply(root: Path) -> None:
     file.write('\nrequire github.com/evanw/esbuild v0.25.5\n')
   with (root / 'go.sum').open('a') as file:
     file.write('\ngithub.com/evanw/esbuild v0.25.5 h1:E+JpeY5S/1LFmnX1vtuZqUKT7qDVcfXdhzMhM3uIKFs=\ngithub.com/evanw/esbuild v0.25.5/go.mod h1:D2vIQZqV/vIf/VRHtViaUtViZmG7o+kKmlBfVQuRi48=\n')
+  with (root / 'go.mod').open('a') as file:
+    file.write('require github.com/andybalholm/brotli v1.1.1\n')
+  with (root / 'go.sum').open('a') as file:
+    file.write('github.com/andybalholm/brotli v1.1.1 h1:PR2pgnyFznKEugtsUo0xLdDop5SKXd5Qf5ysW+7XdTA=\ngithub.com/andybalholm/brotli v1.1.1/go.mod h1:05ib4cKhjx3OQYUY22hTVd34Bc8upXjOLL2rKwwZBoA=\n')
+  for filename in ('mobile_workbuddy_test.go', 'mobile_zlib.go', 'mobile_zlib_test.go'):
+    (plugins / filename).write_text((overlay / filename).read_text())
   wrapper: str = json.dumps((overlay / 'bun_compat.js').read_text(), ensure_ascii=False)
   (plugins / 'mobile_host.go').write_text((overlay / 'mobile_host.go').read_text() + '\nconst mobileWrapper = ' + wrapper + '\n')
   (plugins / 'mobile_hooks.go').write_text((overlay / 'mobile_hooks.go').read_text())

@@ -1376,7 +1376,7 @@ func iosNPMExport(raw json.RawMessage) string {
 func IOSPluginModules(middleware bool) []string {
 	modules := []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"}
 	if !middleware {
-		for _, name := range []string{"fs", "fs/promises", "os", "path", "path/posix", "url", "buffer"} {
+		for _, name := range []string{"fs", "fs/promises", "os", "path", "path/posix", "url", "buffer", "zlib"} {
 			modules = append(modules, name, "node:"+name)
 		}
 	}

@@ -21,6 +21,8 @@ export MAGPIE_TEST_ZEN_TGZ="$RUNNER_TEMP/opencode-zen-free-auth-0.1.35.tgz"
 export MAGPIE_TEST_GITHUB_TGZ="$RUNNER_TEMP/is-number-98e8ff1.tgz"
 curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_ZEN_TGZ" 'https://registry.npmjs.org/@magpie-community/opencode-zen-free-auth/-/opencode-zen-free-auth-0.1.35.tgz'
 curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_GITHUB_TGZ" 'https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139'
+export MAGPIE_TEST_WORKBUDDY_TGZ="$RUNNER_TEMP/workbuddy-0.2.75.tgz"
+curl --fail --silent --show-error --retry 3 --max-time 60 --output "$MAGPIE_TEST_WORKBUDDY_TGZ" 'https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.75.tgz'
 test_failure=0
 (
   cd build/core/source
@@ -28,7 +30,7 @@ test_failure=0
 ) | tee build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestMobileProvider|TestIOSNPM|TestIOSGitHub)' ./internal/plugin
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestMobileZlib|TestMobileProvider|TestIOSNPM|TestIOSGitHub)' ./internal/plugin
 ) | tee -a build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
@@ -94,6 +96,10 @@ required: set[str] = {
   'TestIOSGitHubRealArchive',
   'TestIOSNPMNodeFSBundle',
   'TestIOSNPMZenFreeDiscovery',
+  'TestMobileZlibFormats',
+  'TestMobileZlibLimits',
+  'TestMobileZlibRuntime',
+  'TestIOSNPMWorkBuddyDiscovery',
   'TestIOSGitHubArchiveStripsSingleRoot',
   'TestIOSGitHubArchiveRejectsSymlinks',
   'TestIOSGitHubPackageNameResolvesRegisteredBundle',
