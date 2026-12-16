@@ -28,6 +28,8 @@ final class NativeSmokeTests: XCTestCase {
     let web = app.webViews.firstMatch
     let reload = app.buttons["magpie.web.refresh"].firstMatch
     let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+    XCTAssertTrue(reload.waitForExistence(timeout: 60))
     XCTAssertTrue(web.waitForExistence(timeout: 60))
     XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
     assertPage("供应商", in: app)
@@ -85,7 +87,7 @@ final class NativeSmokeTests: XCTestCase {
     let tabs = app.tabBars.firstMatch
     let enter = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "magpie.web.enterFullscreen", "全屏浏览")).firstMatch
     let close = app.buttons["magpie.web.exitFullscreen"].firstMatch
-    let addProvider = web.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS %@", "addProvider", "添加供应商")).firstMatch
+    let addProvider: XCUIElement = web.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS %@ OR label == %@", "addProvider", "添加供应商", "自定义供应商")).firstMatch
     XCTAssertTrue(addProvider.wait(for: \.isHittable, toEqual: true, timeout: 20))
     XCTAssertTrue(tabs.waitForExistence(timeout: 10))
     XCTAssertLessThanOrEqual(addProvider.frame.maxY, tabs.buttons["Magpie"].frame.minY)
@@ -97,7 +99,7 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertTrue(enter.waitForExistence(timeout: 10))
       enter.tap()
       XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
-      XCTAssertTrue(tabs.waitForNonExistence(timeout: 10))
+      XCTAssertTrue(tabs.buttons["Magpie"].firstMatch.waitForNonExistence(timeout: 10))
       XCTAssertGreaterThan(web.frame.height, originalHeight + 44)
       XCTAssertTrue(addProvider.isHittable)
       capture(app, "Magpie-Providers-Fullscreen")
@@ -116,19 +118,20 @@ final class NativeSmokeTests: XCTestCase {
     app.buttons["插件管理与运行"].firstMatch.tap()
     let mode = app.segmentedControls["magpie.plugins.mode"].firstMatch
     XCTAssertTrue(mode.waitForExistence(timeout: 10))
-    let web = app.webViews.containing(.button, identifier: "发现").firstMatch
-    let installed = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "已安装")).firstMatch
+    let web = app.webViews.containing(.switch, identifier: "发现").firstMatch
+    let installed = web.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "已安装")).firstMatch
+    capture(app, "Magpie-Plugin-Entry")
     XCTAssertTrue(installed.wait(for: \.isHittable, toEqual: true, timeout: 35))
     XCTAssertGreaterThan(web.frame.height, app.frame.height * 0.70)
     XCTAssertGreaterThanOrEqual(installed.frame.minY, mode.frame.maxY)
     XCTAssertLessThan(installed.frame.minY - mode.frame.maxY, 64)
     XCTAssertTrue(app.buttons["magpie.plugins.importLocal"].firstMatch.isHittable)
     capture(app, "Magpie-Plugins-Dark-Installed")
-    web.buttons["内置"].firstMatch.tap()
-    let search = web.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "搜索插件")).firstMatch
+    web.switches["内置"].firstMatch.tap()
+    let search = web.searchFields.matching(NSPredicate(format: "label BEGINSWITH %@", "搜索插件")).firstMatch
     XCTAssertTrue(search.waitForNonExistence(timeout: 10))
     capture(app, "Magpie-Plugins-Built-In")
-    web.buttons["发现"].firstMatch.tap()
+    web.switches["发现"].firstMatch.tap()
     XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 15))
     XCTAssertTrue(web.frame.contains(CGPoint(x: search.frame.midX, y: search.frame.midY)))
     capture(app, "Magpie-Plugins-Discover")
@@ -159,7 +162,15 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertTrue(title.waitForExistence(timeout: 5))
       XCTAssertTrue(bar.frame.contains(CGPoint(x: title.frame.midX, y: title.frame.midY)))
     }
-    app.tabBars.buttons["Magpie"].tap()
+    let home: XCUIElement = app.tabBars.buttons["Magpie"].firstMatch
+    if !home.isHittable {
+      app.swipeDown()
+      if !home.wait(for: \.isHittable, toEqual: true, timeout: 4) {
+        app.tabBars.buttons["设置"].firstMatch.tap()
+      }
+    }
+    XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    home.tap()
     assertPage("供应商", in: app)
   }
 
@@ -247,7 +258,7 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Plugin-Import-Guide")
     closeHelp.tap()
     XCTAssertTrue(help.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    XCTAssertTrue(app.webViews.buttons["发现"].firstMatch.waitForExistence(timeout: 25))
+    XCTAssertTrue(app.webViews.switches["发现"].firstMatch.waitForExistence(timeout: 25))
     capture(app, "Magpie-Local-Plugins")
     app.segmentedControls.buttons["远程实例"].tap()
     XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
