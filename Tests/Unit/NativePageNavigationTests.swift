@@ -30,15 +30,19 @@ final class NativePageNavigationTests: XCTestCase {
     let scripts = configuration.userContentController
     let observer = PageObserver()
     scripts.add(observer, contentWorld: .defaultClient, name: NativePageControls.channel)
+    scripts.add(observer, contentWorld: .defaultClient, name: NativePageControls.pluginPagesChannel)
+    defer { scripts.removeScriptMessageHandler(forName: NativePageControls.pluginPagesChannel, contentWorld: .defaultClient) }
     scripts.addUserScript(WKUserScript(source: NativePageControls.navigationScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     defer { scripts.removeScriptMessageHandler(forName: NativePageControls.channel, contentWorld: .defaultClient) }
     let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
     let ready = expectation(description: "供应商页")
     observer.expect("providers", ready)
+    let registered: XCTestExpectation = expectation(description: "插件菜单登记")
+    observer.registered = registered
     web.loadHTMLString("""
     <!doctype html><body class="web window">
     <header><button id="navBack" hidden onclick="show('groups')"></button>
-    <nav id="nav"><button data-view="routing" aria-current="page"></button>
+    <nav id="nav"><button data-view="plugin-fixture" data-plugin-page><span>Fixture</span></button><button data-view="routing" aria-current="page"></button>
     <button data-view="groups" onclick="show('groups')"></button></nav></header>
     <main class="view" id="view-providers"></main>
     <main class="view" id="view-groups" hidden><button id="internal" onclick="show('settings')"></button></main>
@@ -52,7 +56,9 @@ final class NativePageNavigationTests: XCTestCase {
     }
     </script></body>
     """, baseURL: nil)
-    await fulfillment(of: [ready], timeout: 20)
+    await fulfillment(of: [ready, registered], timeout: 90)
+    XCTAssertEqual(observer.controls.pluginPages.map(\.key), ["plugin-fixture"])
+    XCTAssertEqual(observer.controls.pluginPages.first?.title, "Fixture")
     let bridge = try await web.magpieScript("return document.body.dataset.bridge")
     XCTAssertEqual(bridge as? String, "undefined")
     for (selector, page) in [(NativePageCommand.groups.selector, "groups"), ("#internal", "settings"), ("#navBack", "groups")] {
@@ -74,6 +80,8 @@ final class NativePageNavigationTests: XCTestCase {
 
 @MainActor
 private final class PageObserver: NSObject, WKScriptMessageHandler {
+  let controls: NativePageControls = NativePageControls()
+  var registered: XCTestExpectation?
   private(set) var pages: [String] = []
   private var expected: String?
   private var waiting: XCTestExpectation?
@@ -86,6 +94,12 @@ private final class PageObserver: NSObject, WKScriptMessageHandler {
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     XCTAssertTrue(message.frameInfo.isMainFrame)
     guard let page = message.body as? String else { return XCTFail("页面标识必须是字符串") }
+    if message.name == NativePageControls.pluginPagesChannel {
+      controls.updatePluginPages(page)
+      registered?.fulfill()
+      registered = nil
+      return
+    }
     if pages.last != page { pages.append(page) }
     if page == expected {
       waiting?.fulfill()

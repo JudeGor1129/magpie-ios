@@ -545,9 +545,12 @@ final class NativeSmokeTests: XCTestCase {
     app.launch()
     let web = app.webViews.firstMatch
     let reload = app.buttons["magpie.web.refresh"].firstMatch
-    XCTAssertTrue(web.waitForExistence(timeout: 60))
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
+    let instance: XCUIElement = app.buttons["magpie.web.instanceMenu"].firstMatch
+    XCTAssertTrue(instance.wait(for: \.isHittable, toEqual: true, timeout: 90))
     XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
-    app.buttons["magpie.web.instanceMenu"].tap()
+    XCTAssertTrue(web.waitForExistence(timeout: 60))
+    instance.tap()
     let library: XCUIElement = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "magpie.web.library", "资源库")).firstMatch
     XCTAssertTrue(library.waitForExistence(timeout: 10))
     library.tap()
