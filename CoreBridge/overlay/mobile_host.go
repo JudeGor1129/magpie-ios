@@ -127,6 +127,7 @@ type mobilePayload struct {
 }
 
 type mobileVM struct {
+	worker          *iosWorker
 	rt              *moejs.Runtime
 	loop            *eventloop.Loop
 	entry           moejs.Hook
@@ -158,6 +159,7 @@ type mobileHTTPReply struct {
 }
 
 type mobileHTTPServer struct {
+	access    string
 	id        string
 	listener  net.Listener
 	server    *http.Server
@@ -227,7 +229,41 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 	if vm.ctx.Err() != nil {
 		return moejs.Undefined(), vm.ctx.Err()
 	}
+	if op == "workerArgv" {
+		if vm.worker == nil {
+			return moejs.String(""), nil
+		}
+		return moejs.String(vm.worker.argv), nil
+	}
+	if w := vm.worker; w != nil {
+		switch op {
+		case "workerWrite":
+			if err := w.write(stringAt(1), stringAt(2)); err != nil {
+				return moejs.Undefined(), err
+			}
+			return moejs.Bool(true), nil
+		case "httpListen":
+			if !w.service || w.listener != "" {
+				return moejs.Undefined(), errMobile
+			}
+		case "httpRespond", "httpClose":
+			if w.listener == "" || w.listener != stringAt(1) {
+				return moejs.Undefined(), errMobile
+			}
+		case "packageRead", "packageText", "packageStat", "time", "uuid", "uuid7", "randomHex", "hash", "base64Encode", "base64Decode", "parseURL", "zlib":
+		default:
+			return moejs.Undefined(), errMobile
+		}
+	}
 	switch op {
+	case "workerStart":
+		raw, err := vm.startWorker(stringAt(1), stringAt(2))
+		if err != nil {
+			return moejs.Undefined(), err
+		}
+		return moejs.String(raw), nil
+	case "workerStop":
+		return moejs.Bool(vm.stopWorker(stringAt(1))), nil
 	case "packageRead", "packageText", "packageStat":
 		target, info, err := mobileBundleResource(vm, stringAt(1))
 		if err != nil {
@@ -375,7 +411,16 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 		if _, bundled := mobileProviderEntry(filepath.Dir(vm.file)); !bundled {
 			return moejs.Undefined(), errMobile
 		}
-		raw, err := mobileHTTPListen(stringAt(1), stringAt(2))
+		id := stringAt(1)
+		access := ""
+		if vm.worker != nil {
+			access = uuid.NewString()
+			id = uuid.NewString()
+		}
+		raw, err := mobileHTTPListen(id, stringAt(2), access)
+		if err == nil && vm.worker != nil {
+			vm.worker.listener = id
+		}
 		if err != nil {
 			return moejs.Undefined(), err
 		}
@@ -553,6 +598,10 @@ func mobileLoad(ctx context.Context, source, file string) (*mobileVM, error) {
 }
 
 func mobileLoadScoped(ctx context.Context, source, file, root string) (*mobileVM, error) {
+	return mobileLoadWorker(ctx, source, file, root, nil)
+}
+
+func mobileLoadWorker(ctx context.Context, source, file, root string, worker *iosWorker) (*mobileVM, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -569,7 +618,7 @@ func mobileLoadScoped(ctx context.Context, source, file, root string) (*mobileVM
 	if err != nil {
 		return nil, errMobile
 	}
-	vm := &mobileVM{rt: rt, loop: loop, entry: entry, file: file, bundleRoot: root, ctx: ctx, validationOnly: file == "", validationFiles: make(map[string]string), outcome: "skipped"}
+	vm := &mobileVM{worker: worker, rt: rt, loop: loop, entry: entry, file: file, bundleRoot: root, ctx: ctx, validationOnly: file == "", validationFiles: make(map[string]string), outcome: "skipped"}
 	if err := rt.SetGlobal("mobileIO", moejs.NativeFunc(vm.io)); err != nil {
 		return nil, errMobile
 	}
@@ -638,7 +687,7 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
 	return ctx.Err()
 }
 
-func mobileHTTPListen(id, requestedPort string) (string, error) {
+func mobileHTTPListen(id, requestedPort, access string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", errMobile
 	}
@@ -654,7 +703,7 @@ func mobileHTTPListen(id, requestedPort string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	state := &mobileHTTPServer{id: id, listener: listener, requests: make(chan mobileHTTPEvent, 16), waiting: map[string]chan mobileHTTPReply{}, closed: make(chan struct{})}
+	state := &mobileHTTPServer{access: access, id: id, listener: listener, requests: make(chan mobileHTTPEvent, 16), waiting: map[string]chan mobileHTTPReply{}, closed: make(chan struct{})}
 	state.server = &http.Server{Handler: state, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 30 * time.Second}
 	mobileHTTPServers.Lock()
 	if len(mobileHTTPServers.byID) >= 8 || mobileHTTPServers.byID[id] != nil {
@@ -682,6 +731,13 @@ func mobileHTTPListen(id, requestedPort string) (string, error) {
 }
 
 func (s *mobileHTTPServer) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if s.access != "" {
+		if request.Host != s.listener.Addr().String() || request.Header.Get("X-Magpie-Service") != s.access || request.Header.Get("Origin") != "" {
+			http.Error(writer, "forbidden", http.StatusForbidden)
+			return
+		}
+		request.Header.Del("X-Magpie-Service")
+	}
 	host, _, err := net.SplitHostPort(request.RemoteAddr)
 	ip := net.ParseIP(host)
 	if err != nil || ip == nil || !ip.IsLoopback() {
@@ -729,7 +785,15 @@ func (s *mobileHTTPServer) ServeHTTP(writer http.ResponseWriter, request *http.R
 		return
 	}
 	for key, value := range reply.Headers {
+		if s.access != "" && !strings.EqualFold(key, "Content-Type") && !strings.EqualFold(key, "Cache-Control") {
+			continue
+		}
 		writer.Header().Set(key, value)
+	}
+	if s.access != "" {
+		writer.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		writer.Header().Set("X-Content-Type-Options", "nosniff")
+		writer.Header().Set("Cache-Control", "no-store")
 	}
 	writer.WriteHeader(reply.Status)
 	_, _ = io.WriteString(writer, reply.Body)

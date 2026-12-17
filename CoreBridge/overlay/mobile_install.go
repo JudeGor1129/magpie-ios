@@ -1406,7 +1406,7 @@ func iosNPMExport(raw json.RawMessage) string {
 func IOSPluginModules(middleware bool) []string {
 	modules := []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"}
 	if !middleware {
-		for _, name := range []string{"fs", "fs/promises", "os", "path", "path/posix", "url", "buffer", "zlib"} {
+		for _, name := range []string{"fs", "fs/promises", "os", "path", "path/posix", "url", "buffer", "zlib", "child_process"} {
 			modules = append(modules, name, "node:"+name)
 		}
 	}
@@ -1429,7 +1429,7 @@ func IOSModuleSource(source, relative string, loader api.Loader) (string, error)
 
 func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName string) error {
 	if bundle.Name == "magpie-gptfree" {
-		return errors.New("GPTFree 依赖桌面子进程和独立服务，iOS 本机不支持。请切换到远程实例。")
+		return errors.New("GPTFree 的动态管理页和桌面文件对话框尚未完成本机适配。请切换到远程实例。")
 	}
 	if bundle.Name == "" || bundle.Version == "" || len(bundle.Files) == 0 || len(bundle.Files) > iosNPMFileLimit {
 		return errors.New("npm package bundle metadata is invalid")

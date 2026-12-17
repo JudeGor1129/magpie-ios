@@ -320,6 +320,7 @@ func mobileProviderRuntimeFor(ctx context.Context, e Entry) (*mobileProviderRunt
 }
 
 func IOSPackageRuntimeChanged(name string) {
+	iosStopWorkers(name)
 	mobileProviderRuntimes.Lock()
 	defer mobileProviderRuntimes.Unlock()
 	for spec := range mobileProviderRuntimes.bySpec {

@@ -108,6 +108,9 @@ required: set[str] = {
   'TestIOSNPMPageFingerprintOriginal',
   'TestMobileMarketPageLifecycle',
   'TestIOSNPMDesktopServiceUnsupported',
+  'TestIOSNPMWorkerExecution',
+  'TestIOSNPMWorkerLoopback',
+  'TestIOSNPMWorkerBoundaries',
 
   'TestIOSGitHubArchiveStripsSingleRoot',
   'TestIOSGitHubArchiveRejectsSymlinks',

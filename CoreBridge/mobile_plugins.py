@@ -24,7 +24,7 @@ def apply(root: Path) -> None:
     file.write('require github.com/andybalholm/brotli v1.1.1\n')
   with (root / 'go.sum').open('a') as file:
     file.write('github.com/andybalholm/brotli v1.1.1 h1:PR2pgnyFznKEugtsUo0xLdDop5SKXd5Qf5ysW+7XdTA=\ngithub.com/andybalholm/brotli v1.1.1/go.mod h1:05ib4cKhjx3OQYUY22hTVd34Bc8upXjOLL2rKwwZBoA=\n')
-  for filename in ('mobile_workbuddy_test.go', 'mobile_zlib.go', 'mobile_zlib_test.go'):
+  for filename in ('mobile_worker.go', 'mobile_worker_test.go', 'mobile_workbuddy_test.go', 'mobile_zlib.go', 'mobile_zlib_test.go'):
     (plugins / filename).write_text((overlay / filename).read_text())
   wrapper: str = json.dumps((overlay / 'bun_compat.js').read_text(), ensure_ascii=False)
   (plugins / 'mobile_host.go').write_text((overlay / 'mobile_host.go').read_text() + '\nconst mobileWrapper = ' + wrapper + '\n')
@@ -50,6 +50,8 @@ def apply(root: Path) -> None:
   edit(pages, 'if web && out[i].servicePort() > 0 {', 'if (web || mobilePageInstalled(out[i].dir)) && out[i].servicePort() > 0 {')
   edit(plugins / 'providers.go', 'ctx.Err() == nil && (Running() || HasBun())', 'ctx.Err() == nil && (HasMobileBundle() || Running() || HasBun())')
   edit(root / 'internal/provider/plugin_relist.go', '!plugin.Running() && !plugin.HasBun()', '!plugin.HasMobileBundle() && !plugin.Running() && !plugin.HasBun()')
+  for signature, cleanup in [('func EndHosts() {','iosWorkerState(true)'),('func RestartFor(specs ...string) {','iosStopWorkers(specs...)')]:
+    edit(plugins / 'host.go', signature, signature + '\n\t' + cleanup)
   gateway: Path = plugins / 'gateway.go'
   edit(gateway, '\n\t"sync"\n', '\n')
   edit(gateway, '\n\t"context"\n', '\n')

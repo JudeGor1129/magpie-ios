@@ -118,6 +118,56 @@ final class NativeSmokeTests: XCTestCase {
     web.buttons.matching(NSPredicate(format: "identifier == %@ OR label CONTAINS %@ OR label == %@", "addProvider", "添加供应商", "自定义供应商")).firstMatch
   }
 
+  func testAddProviderScrollsWithLongList() {
+    let app = XCUIApplication()
+    app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    app.launchEnvironment["MAGPIE_UI_LONG_PROVIDERS"] = "1"
+    app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "dark"
+    app.launch()
+    XCTAssertTrue(app.buttons["magpie.web.refresh"].firstMatch.wait(for: \.isEnabled, toEqual: true, timeout: 90))
+    assertPage("供应商", in: app)
+    let web = app.webViews.firstMatch
+    let first = web.staticTexts["列表供应商 1"].firstMatch
+    let last = web.staticTexts["列表供应商 48"].firstMatch
+    let add = web.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "addProvider", "＋ 添加供应商")).firstMatch
+    let custom = web.buttons["自定义供应商"].firstMatch
+    let tab = app.tabBars.firstMatch.buttons["Magpie"]
+    XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 20))
+    XCTAssertTrue(tab.isHittable)
+    XCTAssertFalse(add.exists && add.isHittable)
+    let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+    let end = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+    func advance() {
+      start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+    advance()
+    XCTAssertFalse(first.exists && first.isHittable)
+    XCTAssertFalse(last.exists && last.isHittable)
+    XCTAssertFalse(add.exists && add.isHittable, "添加供应商不应悬浮在列表中间")
+    capture(app, "Magpie-Providers-Mid-List")
+    for _ in 0..<16 {
+      if last.exists && last.isHittable && custom.exists && custom.isHittable { break }
+      advance()
+    }
+    XCTAssertTrue(last.isHittable)
+    XCTAssertTrue(custom.isHittable)
+    XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertLessThanOrEqual(last.frame.maxY, add.frame.minY)
+    XCTAssertLessThanOrEqual(add.frame.maxY, custom.frame.minY)
+    XCTAssertLessThanOrEqual(add.frame.maxY, tab.frame.minY)
+    capture(app, "Magpie-Providers-List-End")
+    let rowY = last.frame.midY
+    let buttonY = add.frame.midY
+    let origin = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let target = origin.withOffset(CGVector(dx: 0, dy: buttonY > web.frame.midY ? -72 : 72))
+    origin.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.2)
+    XCTAssertTrue(last.isHittable)
+    XCTAssertTrue(add.isHittable)
+    let displacement = last.frame.midY - rowY
+    XCTAssertGreaterThan(abs(displacement), 20)
+    XCTAssertEqual(add.frame.midY - buttonY, displacement, accuracy: 2)
+  }
+
   func testProvidersViewportFullscreenAndTabRecovery() {
     let app = launchProviders("light")
     let web = app.webViews.firstMatch

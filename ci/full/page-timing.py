@@ -15,7 +15,8 @@ device: str = sys.argv[1]
 output: Path = root / 'build/full/tests/page-timing.json'
 result: dict[str, Any] = {'baseline': base, 'revision': os.environ['GITHUB_SHA'], 'simulator': device, 'timing': 'XCUITest end-to-end seconds including taps, animations and accessibility waits', 'rss': 'peak sampled simulator Magpie process KiB, excludes WebContent'}
 assert os.environ.get('GITHUB_ACTIONS') == 'true'
-subprocess.run(['git', 'diff', '--exit-code', base, 'HEAD', '--', 'CoreBridge', 'UPSTREAM_SHA'], check=True, stdout=subprocess.DEVNULL)
+subprocess.run(['git', 'diff', '--exit-code', base, 'HEAD', '--', 'UPSTREAM_SHA'], check=True, stdout=subprocess.DEVNULL)
+result['core'] = 'Each revision uses its own pinned core'
 
 def sample(rev: str, independent: bool) -> dict[str, Any]:
   with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
@@ -24,7 +25,12 @@ def sample(rev: str, independent: bool) -> dict[str, Any]:
     subprocess.run(['git', 'archive', '--output', str(archive), rev, 'Native', 'MagpieApp', 'MagpieShare', 'Tests', 'project-full.yml', 'CoreBridge'], check=True)
     subprocess.run(['tar', '-xf', str(archive)], cwd=work, check=True)
     (work / 'build/core').mkdir(parents=True)
-    shutil.copytree(root / 'build/core/MagpieCore.xcframework', work / 'build/core/MagpieCore.xcframework')
+    if rev == 'HEAD':
+      shutil.copytree(root / 'build/core/MagpieCore.xcframework', work / 'build/core/MagpieCore.xcframework')
+    else:
+      env: dict[str,str] = dict(os.environ, UPSTREAM_DIR=str(root / 'build/upstream'))
+      subprocess.run(['bash', 'CoreBridge/build.sh', 'simulator'], cwd=work, env=env, check=True)
+      subprocess.run(['xcodebuild', '-create-xcframework', '-library', 'build/core/simulator/libMagpieCore.a', '-headers', 'build/core/include', '-output', 'build/core/MagpieCore.xcframework'], cwd=work, check=True)
     shutil.copyfile(root / 'ci/full/PageTiming.swift', work / 'Tests/UI/PageTiming.swift')
     gen: Path = Path(os.environ['RUNNER_TEMP']) / 'magpie-full-xcodegen/.build/release/xcodegen'
     subprocess.run([str(gen), 'generate', '--spec', 'project-full.yml'], cwd=work, check=True)

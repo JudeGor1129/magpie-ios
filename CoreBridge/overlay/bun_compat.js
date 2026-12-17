@@ -139,6 +139,25 @@ const tool = Object.assign(def => def, {schema: {
   enum: values => schema('string', {enum: values}), array: items => schema('array', {items})
 }})
 const Bun = Object.freeze({
+  serve(config) {
+    if (!workerArgs || typeof config?.fetch !== 'function' || config.tls || config.unix || config.websocket) throw new Error('Bun.serve requires a local HTTP worker')
+    const server = http.createServer(async (req,res) => {
+      let text = ''
+      req.on('data',chunk=>{text+=chunk.toString()})
+      const request = {
+        url:'http://'+req.headers.host+req.url, method:req.method, headers:new Headers(req.headers),
+        text:async()=>text, json:async()=>JSON.parse(text)
+      }
+      const response = await config.fetch(request)
+      if (!response || typeof response.text !== 'function') throw new Error('Expected a Response')
+      res.statusCode = response.status
+      response.headers.forEach((value,name)=>res.setHeader(name,value))
+      res.end(await response.text())
+    })
+    server.listen(config.port ?? 0,config.hostname ?? '127.0.0.1')
+    const port = server.address().port
+    return {port,hostname:'127.0.0.1',url:new URL('http://127.0.0.1:'+port+'/'),stop:()=>server.close()}
+  },
   sleep: ms => new Promise((resolve, reject) => {
     const delay = Number(ms)
     if (!Number.isFinite(delay) || delay < 0 || delay > 30000) {
@@ -235,28 +254,34 @@ const mobileHttpServers = new Map()
 const http = Object.freeze({
   STATUS_CODES:Object.freeze({100:'Continue',101:'Switching Protocols',200:'OK',201:'Created',202:'Accepted',204:'No Content',206:'Partial Content',301:'Moved Permanently',302:'Found',303:'See Other',304:'Not Modified',307:'Temporary Redirect',308:'Permanent Redirect',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',408:'Request Timeout',409:'Conflict',410:'Gone',413:'Payload Too Large',415:'Unsupported Media Type',418:"I'm a Teapot",422:'Unprocessable Entity',429:'Too Many Requests',500:'Internal Server Error',501:'Not Implemented',502:'Bad Gateway',503:'Service Unavailable',504:'Gateway Timeout'}),
   createServer(handler) {
-    let id = '', port = 0, closed = false, errorHandler
+    let id = '', port = 0, closed = false
     const server = {
-      once(name, callback) { if (name === 'error') errorHandler = callback; return this },
-      on(name, callback) { if (name === 'error') errorHandler = callback; return this },
+      ...workerEvents(),
+      get listening(){return !!id && !closed},
       listen(...args) {
-        const requested = Number(args[0] || 0)
-        const host = typeof args[1] === 'string' ? args[1] : '127.0.0.1'
+        if (id || closed) throw new Error('Server already used')
+        const config = args[0] && typeof args[0] === 'object' ? args[0] : null
+        const requested = Number(config ? config.port ?? 0 : args[0] || 0)
+        const host = config ? config.host || '127.0.0.1' : typeof args[1] === 'string' ? args[1] : '127.0.0.1'
+        if (!Number.isInteger(requested) || requested < 0 || requested > 65535 || config?.path) throw new Error('Invalid listener')
         if (host !== '127.0.0.1' && host !== 'localhost') throw new Error('iOS callback server must bind to loopback')
         try {
           id = mobileIO('uuid')
           const result = JSON.parse(mobileIO('httpListen', id, String(requested)))
+          id = result.id
           port = Number(result.port)
           mobileHttpServers.set(id,{handler,server})
-          const callback = args.find(value => typeof value === 'function')
-          if (callback) callback()
         } catch (error) {
-          if (errorHandler) errorHandler(error)
-          else throw error
+          id = ''
+          this.emit('error',error)
+          return this
         }
+        const callback = args.find(value => typeof value === 'function')
+        if (callback) callback.call(this)
+        Promise.resolve().then(()=>{if (this.listening) this.emit('listening')})
         return this
       },
-      address() { return id ? {address:'127.0.0.1',family:'IPv4',port} : null },
+      address() { return this.listening ? {address:'127.0.0.1',family:'IPv4',port} : null },
       close(callback) {
         if (!closed && id) mobileIO('httpClose',id)
         closed = true
@@ -269,7 +294,82 @@ const http = Object.freeze({
     return server
   }
 })
-const console = Object.freeze({log(){}, warn(){}, info(){}, error(){}, debug(){}})
+const workerArgs = mobileIO('workerArgv')
+const workerStream = stream => Object.freeze({write(value) {return mobileIO('workerWrite',stream,String(value))}})
+const workerLog = stream => (...values) => workerStream(stream).write(values.map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' ')+'\n')
+const console = workerArgs ? Object.freeze({log:workerLog('stdout'),info:workerLog('stdout'),debug:workerLog('stdout'),warn:workerLog('stderr'),error:workerLog('stderr')}) : Object.freeze({log(){}, warn(){}, info(){}, error(){}, debug(){}})
+const workerEvents = () => {
+  const events = new Map()
+  return {
+    on(key,fn) {events.set(key,[...(events.get(key)||[]),fn]);return this},
+    once(key,fn) {
+      const once = (...args)=>{this.off(key,once);fn(...args)}
+      once.listener=fn
+      return this.on(key,once)
+    },
+    off(key,fn) {events.set(key,(events.get(key)||[]).filter(f=>f!==fn && f.listener!==fn));return this},
+    removeListener(key,fn){return this.off(key,fn)},
+    emit(key,...args) {
+      const handlers=events.get(key)||[]
+      if (!handlers.length && key==='error') throw args[0]
+      for (const fn of handlers) fn.apply(this,args)
+      return handlers.length>0
+    }
+  }
+}
+const mobileChildProcess = (()=>{
+  function start(mode,command,args,opts={}) {
+    if (!['node','nodejs','bun'].includes(command) || !Array.isArray(args) || !args.length || args.some(arg=>typeof arg!=='string') || args[0].startsWith('-') || opts.shell || opts.detached || opts.env || opts.input || (opts.cwd && opts.cwd!=='/package')) {
+      throw Object.assign(new Error('iOS 仅支持运行插件包内的独立脚本'),{code:'ENOTSUP'})
+    }
+    return JSON.parse(mobileIO('workerStart',mode,JSON.stringify(args)))
+  }
+  function child(result) {
+    const channel=()=>Object.assign(workerEvents(),{setEncoding(value){if(value!=='utf8')throw new Error('UTF-8 only');this.text=true;return this}})
+    const instance=Object.assign(workerEvents(),{
+      stdout:channel(),stderr:channel(),exitCode:null,killed:false,
+      kill(signal='SIGTERM') {
+        if (this.killed || !result.handle || !['SIGTERM','SIGKILL'].includes(signal)) return false
+        this.killed=mobileIO('workerStop',result.handle)
+        if(this.killed) Promise.resolve().then(()=>{this.emit('exit',null,signal);this.emit('close',null,signal)})
+        return this.killed
+      }
+    })
+    if(result.handle) {
+      instance.port=result.port
+      instance.url='http://127.0.0.1:'+result.port
+      instance.serviceHeaders=Object.freeze({'X-Magpie-Service':result.access})
+    }
+    Promise.resolve().then(()=>{
+      instance.emit('spawn')
+      for(const key of ['stdout','stderr']) {
+        if(result[key]) instance[key].emit('data',instance[key].text?result[key]:Buffer.from(result[key]))
+        if(!result.handle) instance[key].emit('end')
+      }
+      if(!result.handle){ instance.exitCode=0;instance.emit('exit',0,null);instance.emit('close',0,null) }
+    })
+    return instance
+  }
+  return Object.freeze({
+    spawn(command,args,opts){return child(start('spawn',command,args,opts))},
+    execFileSync(command,args,opts={}) {
+      const r=start('run',command,args,opts)
+      return opts.encoding==='utf8'?r.stdout:Buffer.from(r.stdout)
+    },
+    execFile(command,args,opts,callback){
+      if(typeof opts==='function'){callback=opts;opts={}}
+      let result
+      try {result=start('run',command,args,opts)} catch(error){
+        if(typeof callback!=='function') throw error
+        Promise.resolve().then(()=>callback(error,'',''))
+        return workerEvents()
+      }
+      const handle=child(result)
+      if(typeof callback==='function') Promise.resolve().then(()=>callback(null,result.stdout,result.stderr))
+      return handle
+    }
+  })
+})
 const structuredClone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const mobilePath = Object.freeze({
   sep:'/', delimiter:':',
@@ -356,7 +456,7 @@ const mobileFSPromises = Object.freeze({
   stat:async (...args)=>mobileFS.statSync(...args),
   realpath:async (...args)=>mobileFS.realpathSync(...args)
 })
-const process = Object.freeze({platform:'ios',arch:'arm64',cwd:()=>'/data',env:Object.freeze({})})
+const process = Object.freeze({platform:'ios',arch:'arm64',cwd:()=>workerArgs?'/package':'/data',env:Object.freeze({}),execPath:'node',argv:workerArgs?JSON.parse(workerArgs):['node'],...(workerArgs?{stdout:workerStream('stdout'),stderr:workerStream('stderr')}:{})})
 const mobileZlib = (() => {
   const limit = 2 << 20
   const constants = Object.freeze({
@@ -477,6 +577,7 @@ const mobileZlib = (() => {
 
 const require = name => {
   const core = name.startsWith('node:') ? name.slice(5) : name
+  if (core === 'child_process') return mobileChildProcess
   if (core === 'zlib') return mobileZlib
   if (core === 'fs') return mobileFS
   if (core === 'fs/promises') return mobileFSPromises
@@ -811,6 +912,10 @@ async function providerDispatchHTTP(serverID, raw) {
       if (name === 'end') callback()
       return this
     },
+    [Symbol.asyncIterator]() {
+      let body=event.body
+      return {next(){if(!body) return Promise.resolve({done:true});const value=Buffer.from(body);body='';return Promise.resolve({done:false,value})}}
+    },
     setEncoding() { return this }
   }
   let headers = {}, body = '', ended = false
@@ -887,6 +992,7 @@ async function providerSetOptions(payload = {}) {
 }
 
 export async function mobile(op, payload = {}) {
+  if (op === 'workerHTTP' && workerArgs) return providerDispatchHTTP(payload.server,payload.raw)
   if (op === 'providerInit') return providerInit(payload)
   if (op === 'providerOptions') return providerSetOptions(payload)
   if (op === 'providerInfo') return providerInfo(payload)

@@ -75,6 +75,37 @@ final class NativePageControls: ObservableObject {
     current = page
   }
 
+  private static var longProviderList: String {
+    #if DEBUG
+    let environment = ProcessInfo.processInfo.environment
+    if environment["MAGPIE_UI_TEST"] == "1", environment["MAGPIE_UI_LONG_PROVIDERS"] == "1" {
+      return """
+      const list = document.querySelector('#view-providers > #providers')
+      const sheet = document.getElementById('addSheet')
+      if (list && sheet) {
+        const populate = () => {
+          if (sheet.hidden || list.childElementCount) return
+          const rows = document.createDocumentFragment()
+          for (let i = 1; i <= 48; i++) {
+            const row = document.createElement('div')
+            row.className = 'row provider'
+            row.textContent = `列表供应商 ${i}`
+            rows.append(row)
+          }
+          list.append(rows)
+          list.hidden = false
+        }
+        const redraw = new MutationObserver(populate)
+        redraw.observe(list, {childList: true})
+        redraw.observe(sheet, {attributeFilter: ['hidden']})
+        populate()
+      }
+      """
+    }
+    #endif
+    return ""
+  }
+
   static let channel = "magpieDisplayedPage"
   static let navigationScript: String = """
   (() => {
@@ -116,6 +147,7 @@ final class NativePageControls: ObservableObject {
       report()
     })
     report()
+    \(longProviderList)
   })()
   """
 
@@ -153,29 +185,32 @@ final class NativePageControls: ObservableObject {
         }
         body.web.window > :is(#view-providers,#view-plugins) {
           min-width: 0; max-width: 100%; overflow-x: hidden; overscroll-behavior-x: none;
+          scroll-padding-bottom: calc(var(--tabbar) + var(--page-end));
         }
         body.web.window > :is(#view-providers,#view-plugins) > * { min-width: 0; max-width: 100%; }
-        body.web.window #view-providers { scroll-padding-bottom: calc(var(--tabbar) + 50px); }
         body.web.window #view-providers :is(.pv-head,.pv-sel,.row.provider > .uses) { flex-wrap: wrap; max-width: 100%; }
         body.web.window #view-providers :is(.excluded,#fileError,#movable) { overflow-wrap: anywhere; }
         body.web.window #view-providers .pv-q { min-width: 0; flex: 0 1 220px; }
         body.web.window #view-providers :is(.add-tools,.provider-discovery .actions) { min-width: 0; max-width: 100%; }
         body.web.window #addSheet .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
         body.web.window #addSheet .grid:has(> .tile.two) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
-        body.web.window #view-providers .after-list {
-          bottom: var(--tabbar); margin: 0; padding: 3px 4px; background: var(--ground);
+        body.web.window #view-providers > .after-list,
+        body.web.window #view-plugins .pm-manual {
+          position: relative; inset: auto; z-index: auto; margin: 0;
         }
-        body.web.window #view-providers .after-list::before { content: none; }
+        body.web.window #view-providers > .after-list::before,
+        body.web.window #view-plugins .pm-manual::before { content: none; }
+        body.web.window #view-providers > .after-list { padding: 3px 4px; }
+        body.web.window #view-providers:not(.loading) > .after-list.away { opacity: 1; visibility: visible; }
         body.web.window #addProvider { min-height: 44px; padding: 0 8px; }
-        body.web.window #view-plugins { padding-top: 0; scroll-padding-bottom: calc(var(--tabbar) + 64px); }
+        body.web.window #view-plugins { padding-top: 0; }
         body.web.window #view-plugins > .pm-head {
           position: sticky; inset: 0 auto auto; height: auto; flex-wrap: wrap;
           margin: 0; padding: 4px 0 7px; background: var(--ground); gap: 6px 10px;
         }
         body.web.window.side-nav #view-plugins .lib-tabs:not([hidden]) { display: inline-flex !important; }
         body.web.window #view-plugins > .pm-head::before { inset: 0; border-radius: 0; }
-        body.web.window #view-plugins .pm-manual { bottom: var(--tabbar); padding: 6px; margin: 0; gap: 4px; }
-        body.web.window #view-plugins .pm-manual::before { inset: -4px -1px -1px; }
+        body.web.window #view-plugins .pm-manual { padding: 6px; gap: 4px; }
         body.web.window #view-plugins .pm-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 262px), 1fr)); }
         body.web.window #view-plugins :is(.pm-stats,.pm-hact) { flex-wrap: wrap; }
         body.web.window #view-plugins :is(.pm-find input,.pm-minput,.pm-reg-input) { font-size: 16px; }
@@ -195,7 +230,7 @@ final class NativePageControls: ObservableObject {
           body.web.window #view-plugins .pm-minput::placeholder { font-size: 13px; }
         }
         @media (max-height: 440px) {
-          body.web.window #view-plugins :is(.pm-head,.pm-manual) { position: relative; inset: auto; }
+          body.web.window #view-plugins > .pm-head { position: relative; inset: auto; }
           body.web.window #view-plugins { scroll-padding: 6px 6px calc(var(--tabbar) + 6px); }
         }
       `
