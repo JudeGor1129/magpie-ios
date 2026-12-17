@@ -316,6 +316,17 @@ final class NativePageControls: ObservableObject {
         }
       `
       root.appendChild(style)
+      const mark = () => {
+        const field = document.querySelector('body.web.window #view-plugins .pm-minput')
+        if (field) {
+          field.id = 'magpie-plugins-manual'
+          field.setAttribute('aria-label', field.getAttribute('aria-label') || 'npm package or GitHub repository')
+        }
+        const form = document.querySelector('body.web.window #view-plugins .pm-manual')
+        if (form) form.id = 'magpie-plugins-manual-form'
+      }
+      mark()
+      new MutationObserver(mark).observe(document.body, {childList:true, subtree:true})
     }
     if (document.documentElement) install()
     else document.addEventListener('DOMContentLoaded', install, {once: true})
