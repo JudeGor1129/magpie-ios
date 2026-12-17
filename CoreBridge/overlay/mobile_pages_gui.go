@@ -28,6 +28,11 @@ func mobilePageService(w http.ResponseWriter, r *http.Request, p *pluginPage, re
 		http.Error(w, "forbidden", 403)
 		return true
 	}
+	port := p.servicePort()
+	if port == 0 {
+		http.NotFound(w, r)
+		return true
+	}
 	root := plugin.Target(p.Spec)
 	base := pluginPagePrefix + p.token + "/" + pageServicePath
 	part := strings.TrimPrefix(rel, pageServicePath)
@@ -60,17 +65,18 @@ func mobilePageService(w http.ResponseWriter, r *http.Request, p *pluginPage, re
 			http.NotFound(w, r)
 			return true
 		}
-		opts := map[string]any{"port": p.servicePort()}
-		options, _ := json.Marshal(opts)
+		options, _ := json.Marshal(map[string]any{"port": port})
 		h.Set("Content-Type", "text/javascript; charset=utf-8")
-		io.WriteString(w, "(function(options){\n"+mobilePageRuntime+"\n(function(module,exports,require){\n")
+		io.WriteString(w, "(function(options){\n"+mobilePageRuntime+"\nconst ready=start(function(module,exports,require){\n")
 		w.Write(code)
-		io.WriteString(w, "\n})(mod,mod.exports,load); start().catch(fail);})("+string(options)+" || {});")
+		io.WriteString(w, "\n}); ready.catch(fail);})("+string(options)+");")
 		return true
 	}
 	ui := filepath.Join(root, "dist", "ui")
 	if _, ok := plugin.FileIn(root, "dist/ui/index.html"); !ok {
 		ui = p.dir
+	} else if part == "ui" {
+		part = "index.html"
 	}
 	if part == "" || part == "index.html" {
 		file, ok := plugin.FileIn(ui, "index.html")
@@ -195,33 +201,53 @@ const load=id=>{
 let serviceToken=token
 const Bun={sleep:n=>new Promise(r=>setTimeout(r,n)),serve:cfg=>{const port=cfg.port||48000+servers.size;servers.set(port,cfg.fetch);return {port,url:new URL('http://127.0.0.1:'+port),stop:()=>servers.delete(port)}}}
 const setInterval=(fn,n)=>{const id=window.setInterval(fn,n);return {unref(){},valueOf:()=>id}}
-const servicePort=Number(options.port)||3488
+const servicePort=Number(options.port)
+async function requestInit(input,init){
+ if(!(input instanceof Request))return init
+ const req=new Request(input,init)
+ return {method:req.method,headers:req.headers,signal:req.signal,body:req.body===null?undefined:await req.arrayBuffer()}
+}
 async function call(port,suffix,init){
  const handler=servers.get(port);if(!handler)throw Error('Service not started')
  const req=new Request('http://127.0.0.1:'+port+suffix,init)
- req.headers.set('host','127.0.0.1:'+port)
+ if(req.signal.aborted)throw req.signal.reason||new DOMException('Aborted','AbortError')
  const headers=new Headers(req.headers);headers.set('host','127.0.0.1:'+port)
  Object.defineProperty(req,'headers',{value:headers})
  return handler(req)
 }
 async function fetch(input,init={}){
  const url=new URL(input.url||input,base)
- if(url.hostname==='127.0.0.1'&&servers.has(Number(url.port)))return call(Number(url.port),url.pathname+url.search,init)
+ if(url.protocol==='http:'&&url.hostname==='127.0.0.1'&&servers.has(Number(url.port)))return call(Number(url.port),url.pathname+url.search,await requestInit(input,init))
  if(url.origin==='http://127.0.0.1:'+servicePort)throw Error('Not ready')
  if(url.origin==='http://127.0.0.1:3425'){
   if(url.pathname==='/v1/magpie/quotas')return Response.json([])
-  const post=init.method==='POST'
+  init=await requestInit(input,init)
+  const method=String(init.method||'GET').toUpperCase()
+  if(method!=='GET'&&method!=='POST')throw Error('Unsupported method')
+  const post=method==='POST'
   return nativeFetch(new URL('_gateway'+url.pathname,base),{method:post?'POST':'GET',credentials:'omit',signal:init.signal,headers:post?{'Content-Type':'application/json','X-Magpie-Page':'fingerprint'}:{},body:post?init.body:undefined})
  }
  if(url.href.startsWith('https://lm.ikale.io/data/')||url.href.startsWith('https://cdn.jsdmirror.com/npm/lmfpd-data@latest/'))return nativeFetch(url,{signal:init.signal,credentials:'omit',redirect:'error'})
  throw Error('Unsupported request')
 }
-let ready
 window.fetch=async(input,init={})=>{
  const u=new URL(input.url||input,base)
- if(!u.href.startsWith(base.href+'api/'))return nativeFetch(input,init)
+ if(u.origin!==base.origin)return nativeFetch(input,init)
+ const path=u.pathname.startsWith(base.pathname)?'/'+u.pathname.slice(base.pathname.length):u.pathname
+ if(!path.startsWith('/api/'))return nativeFetch(input,init)
  await ready
- return call(servicePort,'/'+u.href.slice(base.href.length),{...init,headers:{...Object.fromEntries(new Headers(init.headers)),authorization:'Bearer '+serviceToken}})
+ init=await requestInit(input,init)
+ return call(servicePort,path+u.search,{...init,headers:{...Object.fromEntries(new Headers(init.headers)),authorization:'Bearer '+serviceToken}})
 }
-function start(){const entry=mod.exports.default||mod.exports;return ready=(entry.server||entry)({}, {...options,port:servicePort,gateway:'http://127.0.0.1:3425',uiDir:'/package/dist/ui'})}
+async function start(evaluate){
+ evaluate(mod,mod.exports,load)
+ const entry=mod.exports.default||mod.exports
+ let server=entry.server||entry
+ if(typeof server!=='function'&&!mod.exports.default){
+  const choices=new Set(Object.values(mod.exports).map(v=>v?.server||v).filter(v=>typeof v==='function'))
+  if(choices.size===1)server=choices.values().next().value
+ }
+ if(typeof server!=='function')throw Error('未找到唯一的页面服务入口')
+ await server({}, {...options,port:servicePort,gateway:'http://127.0.0.1:3425',uiDir:'/package/dist/ui'})
+}
 `

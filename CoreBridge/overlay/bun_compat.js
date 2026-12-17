@@ -369,7 +369,7 @@ const mobileChildProcess = (()=>{
       return handle
     }
   })
-})
+})()
 const structuredClone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const mobilePath = Object.freeze({
   sep:'/', delimiter:':',

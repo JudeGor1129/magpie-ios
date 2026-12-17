@@ -34,7 +34,7 @@ test_failure=0
 ) | tee build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
-  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestMobileZlib|TestMobileProvider|TestIOSNPM|TestIOSGitHub)' ./internal/plugin
+  go test -json -count=1 -timeout 3m -tags nogui -run '^(TestMobileZlib|TestMobileHook|TestMobileProvider|TestIOSNPM|TestIOSGitHub)' ./internal/plugin
 ) | tee -a build/full/tests/plugins.jsonl || test_failure=1
 (
   cd build/core/source
@@ -107,6 +107,10 @@ required: set[str] = {
   'TestIOSNPMPageFingerprintDist',
   'TestIOSNPMPageFingerprintOriginal',
   'TestMobileMarketPageLifecycle',
+  'TestMobileMarketPageServiceUI',
+  'TestMobileMarketPageRequestDispatch',
+  'TestMobileHookEntryUsesPackageHookPath',
+  'TestMobileHookEntryRejectsOutsidePackage',
   'TestIOSNPMDesktopServiceUnsupported',
   'TestIOSNPMWorkerExecution',
   'TestIOSNPMWorkerLoopback',

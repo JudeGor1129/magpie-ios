@@ -19,6 +19,7 @@ import (
 
 func initializeCore() error {
 	plugin.SetIOSNPMInstaller(installIOSMarketplacePlugin)
+	plugin.ResumeIOSWorkers()
 	settings.Migrate()
 	plugin.ServePages(true)
 	gateway.Version = "ios-47b14ccb35d2"

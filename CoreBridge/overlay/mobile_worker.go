@@ -41,7 +41,7 @@ var iosWorkers = struct {
 func iosStopWorkers(specs ...string) {
 	iosWorkers.Lock()
 	defer iosWorkers.Unlock()
-	for id, w := range iosWorkers.active {
+	for _, w := range iosWorkers.active {
 		stop := len(specs) == 0
 		for _, spec := range specs {
 			if spec == w.spec || spec == w.owner || spec == Name(w.spec) {
@@ -51,7 +51,6 @@ func iosStopWorkers(specs ...string) {
 		}
 		if stop {
 			w.cancel()
-			delete(iosWorkers.active, id)
 		}
 	}
 }
@@ -65,14 +64,18 @@ func iosWorkerState(closed bool) {
 	}
 }
 
+func ResumeIOSWorkers() {
+	iosWorkerState(false)
+}
+
 func (w *iosWorker) release() {
 	w.cancel()
-	iosWorkers.Lock()
-	delete(iosWorkers.active, w.id)
-	iosWorkers.Unlock()
 	if w.listener != "" {
 		mobileHTTPClose(w.listener)
 	}
+	iosWorkers.Lock()
+	delete(iosWorkers.active, w.id)
+	iosWorkers.Unlock()
 }
 
 func (vm *mobileVM) stopWorker(id string) bool {

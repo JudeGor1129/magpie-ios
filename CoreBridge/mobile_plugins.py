@@ -28,8 +28,9 @@ def apply(root: Path) -> None:
     (plugins / filename).write_text((overlay / filename).read_text())
   wrapper: str = json.dumps((overlay / 'bun_compat.js').read_text(), ensure_ascii=False)
   (plugins / 'mobile_host.go').write_text((overlay / 'mobile_host.go').read_text() + '\nconst mobileWrapper = ' + wrapper + '\n')
-  (plugins / 'mobile_hooks.go').write_text((overlay / 'mobile_hooks.go').read_text())
   (plugins / 'mobile_provider.go').write_text((overlay / 'mobile_provider.go').read_text())
+  for filename in ('mobile_hooks.go', 'mobile_flow.go', 'mobile_hooks_test.go'):
+    (plugins / filename).write_text((overlay / filename).read_text())
   (plugins / 'mobile_install.go').write_text((overlay / 'mobile_install.go').read_text())
   (plugins / 'mobile_provider_test.go').write_text((overlay / 'mobile_provider_test.go').read_text())
   (plugins / 'mobile_runtime_test.go').write_text((overlay / 'mobile_runtime_test.go').read_text())
@@ -41,9 +42,6 @@ def apply(root: Path) -> None:
     destination = gui if '_gui' in filename else plugins
     (destination / filename).write_text((overlay / filename).read_text())
   edit(plugins / 'mobile_provider.go', 'if _, only := Middleware(spec); only {', 'if w, only := Window(spec); w != nil && (only || w.Page != nil && w.Page.Service != nil) { return "", false }\n\tif _, only := Middleware(spec); only {')
-  hooks = plugins / 'mobile_hooks.go'
-  for source, replacement in [('!mobileFile(e.Spec) || MobileKind(e.Spec) != "hooks"', 'iosPageHook(e.Spec) == ""'), ('mobileOpen(ctx, e.Spec)', 'mobileOpen(ctx, iosPageHook(e.Spec))'), ('mobileOpen(deadline, e.Spec)', 'mobileOpen(deadline, iosPageHook(e.Spec))')]:
-    hooks.write_text(hooks.read_text().replace(source, replacement))
   pages = gui / 'pluginpage.go'
   edit(pages, 'if strings.HasPrefix(rel, pageServicePath) {', 'if page != nil && page.service != nil && mobilePageService(rw, r, page, rel) { return }\n\tif strings.HasPrefix(rel, pageServicePath) {')
   edit(pages, 'if hosted && rel == entry {', 'if hosted && rel == entry && !mobilePageInstalled(dir) {')
