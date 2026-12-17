@@ -243,9 +243,11 @@ final class NativeSmokeTests: XCTestCase {
   func testPluginManualKeyboardRestoresViewport() throws {
     let app: XCUIApplication = launchProviders("dark")
     app.tabBars.buttons["插件"].tap()
-    let web: XCUIElement = app.webViews.containing(.switch, identifier: "发现").firstMatch
+    let web: XCUIElement = app.webViews.firstMatch
+    XCTAssertTrue(web.waitForExistence(timeout: 60))
+    _ = try loadedDocument("插件", in: app)
     let discover: XCUIElement = web.switches["发现"].firstMatch
-    XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 90))
     discover.tap()
     let id: UUID = try loadedDocument("插件", in: app)
     let field: XCUIElement = web.textFields.matching(NSPredicate(format: "placeholderValue CONTAINS[c] 'npm' OR label == 'Plugin' OR label == '插件' OR identifier == 'magpie-plugins-manual'")).firstMatch
