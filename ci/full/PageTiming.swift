@@ -34,9 +34,21 @@ final class PageTiming: XCTestCase {
       open.append(loaded - begin)
       if modern { tabs.buttons["Magpie"].tap() }
       else { app.buttons["magpie.plugins.dismiss"].firstMatch.tap() }
-      XCTAssertTrue(reload.wait(for: \.isHittable, toEqual: true, timeout: 60))
-      XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 60))
+      if modern {
+        XCTAssertTrue(tabs.buttons["Magpie"].wait(for: \.isSelected, toEqual: true, timeout: 60))
+      } else {
+        XCTAssertTrue(app.buttons["magpie.plugins.dismiss"].firstMatch.waitForNonExistence(timeout: 60))
+      }
       XCTAssertTrue(heading.wait(for: \.label, toEqual: "供应商", timeout: 20))
+      XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 60))
+      let onScreen: NSPredicate = NSPredicate { _, _ in
+        guard reload.exists, heading.exists else { return false }
+        let frame: CGRect = reload.frame
+        return !frame.isEmpty && app.frame.contains(frame) && app.frame.intersects(heading.frame)
+      }
+      let visible: XCTNSPredicateExpectation = XCTNSPredicateExpectation(predicate: onScreen, object: reload)
+      XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 60), .completed)
+      XCTAssertTrue(reload.wait(for: \.isHittable, toEqual: true, timeout: 60))
       close.append(now() - loaded)
     }
     print("MAGPIE_TIMING {\"independent\":\(modern),\"launch\":\(ready),\"open\":\(open),\"return\":\(close)}")
