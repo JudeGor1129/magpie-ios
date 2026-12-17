@@ -248,7 +248,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 35))
     discover.tap()
     let id: UUID = try loadedDocument("插件", in: app)
-    let field: XCUIElement = web.textFields["magpie-plugins-manual"].firstMatch
+    let field: XCUIElement = web.textFields.matching(NSPredicate(format: "placeholderValue CONTAINS[c] 'npm' OR label == 'Plugin' OR label == '插件' OR identifier == 'magpie-plugins-manual'")).firstMatch
     let height: CGFloat = web.frame.height
     for _ in 0..<18 {
       if field.exists && field.isHittable { break }
