@@ -51,12 +51,69 @@ enum NativePageCommand: String, CaseIterable {
   }
 }
 
+struct NativePluginPage: Decodable, Hashable, Identifiable {
+  let key: String
+  let title: String
+
+  var id: String { key }
+}
+
 @MainActor
 final class NativePageControls: ObservableObject {
   weak var session: NativePageSession?
+  @Published private(set) var pluginPages: [NativePluginPage] = []
+
+  func updatePluginPages(_ value: String) {
+    guard let data = value.data(using: .utf8),
+          let pages = try? JSONDecoder().decode([NativePluginPage].self, from: data) else { return }
+    var seen: Set<String> = []
+    let checked: [NativePluginPage] = Array(pages.prefix(64)).filter { page in
+      let valid: Bool = page.key.hasPrefix("plugin-") && page.key.count > 7 && page.key.utf8.count <= 240
+        && page.key.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 45 || $0 == 95 }
+        && !page.title.isEmpty && page.title.count <= 120 && !seen.contains(page.key)
+      if valid { seen.insert(page.key) }
+      return valid
+    }
+    if checked != pluginPages { pluginPages = checked }
+  }
+
+  func containsPluginPage(_ key: String) -> Bool {
+    pluginPages.contains { $0.key == key }
+  }
+
+  func openPluginPage(_ key: String, model: NativeHostModel) {
+    guard containsPluginPage(key), let session, session.canPresent, !session.pageIsLoading,
+          let webView, !webView.isLoading, let page = webView.url, let target = session.pageURL,
+          page.scheme == target.scheme, page.host == target.host, page.port == target.port else { return }
+    webView.magpieScript(Self.pluginClickScript, arguments: ["key":key]) { [weak self, weak model, weak webView] result in
+      guard self?.webView === webView, session.pageURL == target else { return }
+      if case .success(let value) = result, value as? Bool == true { return }
+      model?.setNotice("插件页面暂不可用，请检查插件是否已启用。")
+    }
+  }
+
+  static let pluginClickScript: String = """
+  const button = [...document.querySelectorAll('#nav button[data-plugin-page]')].find(b => b.dataset.view === key)
+  if (!button || button.disabled) return false
+  button.click()
+  return true
+  """
+
+  static let restoreViewportScript: String = """
+  if (!document.body?.matches('body.web.window')) return false
+  const view = document.querySelector('main.view:not([hidden])')
+  if (!view || !['view-plugins','view-providers'].includes(view.id)) return false
+  if (window.visualViewport && Math.abs(visualViewport.scale - 1) > 0.01) return false
+  const root = document.scrollingElement
+  if (root && root.scrollTop) root.scrollTop = 0
+  window.dispatchEvent(new Event('resize'))
+  return true
+  """
+
   func reset() {
     current = nil
     instance = nil
+    pluginPages = []
   }
   weak var webView: WKWebView?
   @Published private(set) var current: NativePageCommand?
@@ -107,6 +164,7 @@ final class NativePageControls: ObservableObject {
   }
 
   static let channel = "magpieDisplayedPage"
+  static let pluginPagesChannel = "magpiePluginPages"
   static let navigationScript: String = """
   (() => {
     if (!document.body?.matches('body.web.window')) return
@@ -147,6 +205,23 @@ final class NativePageControls: ObservableObject {
       report()
     })
     report()
+    const nav = document.querySelector('#nav')
+    if (nav) {
+      let sent
+      const reportPages = () => {
+        const pluginPages = [...nav.querySelectorAll('button[data-plugin-page]')].map(button => ({
+          key: button.dataset.view,
+          title: button.querySelector('span')?.textContent?.trim() || button.textContent?.trim() || button.dataset.view
+        }))
+        const value = JSON.stringify(pluginPages)
+        if (value === sent) return
+        sent = value
+        window.webkit.messageHandlers.\(pluginPagesChannel).postMessage(value)
+      }
+      const pagesObserver = new MutationObserver(reportPages)
+      pagesObserver.observe(nav, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-view']})
+      reportPages()
+    }
     \(longProviderList)
   })()
   """
@@ -165,6 +240,13 @@ final class NativePageControls: ObservableObject {
           --side-w: 0px !important;
           padding: 0 !important;
           overflow-x: hidden;
+        }
+        body.web.window #modal { padding-bottom: max(8px, calc(var(--tabbar) + 8px)) !important; }
+        body.web.window #modal .msheet { box-sizing: border-box; padding-bottom: max(var(--msheet-pad), calc(var(--tabbar) + 10px)) !important; }
+        body.web.window #modal .msheet > .mnames { min-height: 0; overflow-y: auto; scroll-padding-block: 54px 16px; }
+        body.web.window #view-plugins { overflow-anchor: none; }
+        body.web.window #view-plugins .pm-manual {
+          position: relative !important; inset: auto !important; transform: none !important; translate: none !important; flex-shrink: 0; z-index: auto; margin: 0;
         }
         body.web.window > main.view {
           --page-end: 8px;
@@ -194,8 +276,7 @@ final class NativePageControls: ObservableObject {
         body.web.window #view-providers :is(.add-tools,.provider-discovery .actions) { min-width: 0; max-width: 100%; }
         body.web.window #addSheet .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
         body.web.window #addSheet .grid:has(> .tile.two) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
-        body.web.window #view-providers > .after-list,
-        body.web.window #view-plugins .pm-manual {
+        body.web.window #view-providers > .after-list {
           position: relative; inset: auto; z-index: auto; margin: 0;
         }
         body.web.window #view-providers > .after-list::before,

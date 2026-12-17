@@ -240,6 +240,41 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-After-Plugin-Dismiss")
   }
 
+  func testPluginManualKeyboardRestoresViewport() throws {
+    let app: XCUIApplication = launchProviders("dark")
+    app.tabBars.buttons["插件"].tap()
+    let web: XCUIElement = app.webViews.containing(.switch, identifier: "发现").firstMatch
+    let discover: XCUIElement = web.switches["发现"].firstMatch
+    XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 35))
+    discover.tap()
+    let id: UUID = try loadedDocument("插件", in: app)
+    let field: XCUIElement = web.textFields.matching(NSPredicate(format: "placeholderValue CONTAINS[c] 'npm' OR label == '插件' OR label == 'Plugin'")).firstMatch
+    let height: CGFloat = web.frame.height
+    for _ in 0..<18 {
+      if field.exists && field.isHittable { break }
+      web.swipeUp()
+    }
+    guard field.wait(for: \.isHittable, toEqual: true, timeout: 8) else { capture(app, "Magpie-Manual-Missing"); XCTFail("没找到安装输入框"); return }
+    field.tap()
+    let keyboard: XCUIElement = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+    capture(app,"Magpie-Manual-Keyboard")
+    let submit: XCUIElement = keyboard.buttons.matching(NSPredicate(format:"label IN %@",["Return","return","换行","Go","前往","完成","Done"])).firstMatch
+    if submit.exists && submit.isHittable { submit.tap() }
+    if keyboard.exists {
+      web.coordinate(withNormalizedOffset: CGVector(dx:0.015,dy:0.21)).tap()
+    }
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+    XCTAssertEqual(try loadedDocument("插件", in: app), id)
+    XCTAssertGreaterThanOrEqual(web.frame.height, height - 4)
+    XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    XCTAssertLessThan(discover.frame.minY-web.frame.minY, 120)
+    web.swipeUp()
+    XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 8))
+    XCTAssertGreaterThan(field.frame.midY, web.frame.minY + height * 0.52)
+    capture(app,"Magpie-Manual-Restored")
+  }
+
   func testFiftyTabSwitchesKeepBothDocumentsAndPluginSearch() throws {
     let app: XCUIApplication = launchProviders("light")
     let tabs: XCUIElement = app.tabBars.firstMatch

@@ -136,6 +136,7 @@ final class NativePageSession: ObservableObject {
     let scripts: WKUserContentController = web.configuration.userContentController
     scripts.removeScriptMessageHandler(forName: NativePageTheme.channel, contentWorld: .defaultClient)
     scripts.removeScriptMessageHandler(forName: NativePageControls.channel, contentWorld: .defaultClient)
+    scripts.removeScriptMessageHandler(forName: NativePageControls.pluginPagesChannel, contentWorld: .defaultClient)
     generation = UUID()
     documentID = nil
     announced = nil

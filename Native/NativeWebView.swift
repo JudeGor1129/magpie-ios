@@ -72,6 +72,7 @@ struct NativeWebScreen: View {
           .accessibilityIdentifier("magpie.web")
         }
       }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
       .navigationTitle(pageTitle)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -284,6 +285,18 @@ struct NativeWebScreen: View {
           }
           .accessibilityIdentifier("magpie.web.browser")
         }
+        if !pageControls.pluginPages.isEmpty {
+          Section("插件页面") {
+            ForEach(pageControls.pluginPages) { page in
+              Button {
+                pageControls.openPluginPage(page.key, model: model)
+              } label: {
+                Label(page.title, systemImage: "puzzlepiece.extension")
+              }
+              .accessibilityIdentifier("magpie.web.pluginPage.\(page.key)")
+            }
+          }
+        }
         Section("页面") {
           ForEach(NativePageCommand.pages(isRemote: session.pageIsRemote), id: \.self) { page in
             pageButton(page)
@@ -416,6 +429,7 @@ struct NativeMagpieWebView: UIViewRepresentable {
     scripts.addUserScript(WKUserScript(source: Self.nativeShellScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
     scripts.add(link, contentWorld: .defaultClient, name: NativePageTheme.channel)
     scripts.add(link, contentWorld: .defaultClient, name: NativePageControls.channel)
+    scripts.add(link, contentWorld: .defaultClient, name: NativePageControls.pluginPagesChannel)
     scripts.addUserScript(WKUserScript(source: NativePageControls.navigationScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     scripts.addUserScript(WKUserScript(source: NativePageTheme.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -451,6 +465,8 @@ struct NativeMagpieWebView: UIViewRepresentable {
             let raw = message.body as? String else { return }
       if message.name == NativePageControls.channel {
         pageControls?.display(raw, in: model)
+      } else if message.name == NativePageControls.pluginPagesChannel {
+        pageControls?.updatePluginPages(raw)
       } else if message.name == NativePageTheme.channel, let theme = NativePageTheme(rawValue: raw) {
         session.applyPageTheme(theme)
       }
@@ -485,6 +501,26 @@ struct NativeMagpieWebView: UIViewRepresentable {
     func attach(_ webView: WKWebView) {
       self.webView = webView
       firstFrame.attach(webView)
+      NotificationCenter.default.addObserver(self, selector: #selector(restoreViewport), name: UIResponder.keyboardDidHideNotification, object: nil)
+    }
+
+    @objc private func restoreViewport() {
+      guard canPresent, canRefresh, let webView else { return }
+      Task { @MainActor [weak self, weak webView] in
+        await Task.yield()
+        guard let self, let webView, self.canPresent, self.canRefresh, self.webView === webView else { return }
+        webView.superview?.layoutIfNeeded()
+        webView.setNeedsLayout()
+        webView.layoutIfNeeded()
+        self.appliedBottom = nil
+        self.applyBottom(CGFloat(self.bottom))
+        webView.magpieScript(NativePageControls.restoreViewportScript) { [weak webView] result in
+          guard case .success(let value) = result, value as? Bool == true, let scroll = webView?.scrollView,
+                !scroll.isDragging, !scroll.isDecelerating, !scroll.isZooming, abs(scroll.zoomScale - 1) < 0.01 else { return }
+          let origin: CGPoint = CGPoint(x: -scroll.adjustedContentInset.left, y: -scroll.adjustedContentInset.top)
+          if abs(scroll.contentOffset.y - origin.y) > 1 { scroll.setContentOffset(origin, animated: false) }
+        }
+      }
     }
 
     func applyBottom(_ height: CGFloat) {
