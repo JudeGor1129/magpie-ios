@@ -137,6 +137,8 @@ type mobileVM struct {
 	validationFiles map[string]string
 	bundleRoot      string
 	providerIDs     map[string]struct{}
+	authScope       map[string]string
+	failure         string
 	outcome         string
 	count           uint64
 }
@@ -465,6 +467,12 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 			}
 		}
 		return moejs.Undefined(), nil
+	case "failure":
+		vm.failure = stringAt(1)
+		if len(vm.failure) > 2048 {
+			vm.failure = vm.failure[:2048]
+		}
+		return moejs.Undefined(), nil
 	case "authSet":
 		if vm.validationOnly {
 			return moejs.Undefined(), errMobile
@@ -474,10 +482,10 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 		if provider == "" || account == "" || raw == "" || json.Unmarshal([]byte(raw), &auth) != nil {
 			return moejs.Undefined(), errMobile
 		}
-		if _, ok := vm.providerIDs[provider]; !ok {
-			return moejs.Undefined(), errors.New("插件只能保存自己声明的 Provider 认证")
+		if _, ok := vm.providerIDs[provider]; !ok || vm.authScope[provider] != account {
+			return moejs.Undefined(), errors.New("插件只能更新当前服务商已选账户的认证")
 		}
-		if err := mobileProviderWriteAuth(provider, account, auth); err != nil {
+		if err := mobileStoreAuth(vm.ctx, provider, account, auth, true); err != nil {
 			return moejs.Undefined(), err
 		}
 		return moejs.Bool(true), nil
@@ -628,7 +636,7 @@ func mobileLoadWorker(ctx context.Context, source, file, root string, worker *io
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("本机插件初始化失败，请检查模块入口和所用的 Node 或 Bun 接口")
+		return nil, mobileFailure("module", err.Error())
 	}
 	return vm, ctx.Err()
 }
@@ -651,13 +659,16 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
 	}
 	stop := vm.arm(ctx)
 	defer stop()
+	vm.failure = ""
+	vm.bindAuth(op, input)
+	defer func() { vm.authScope, vm.failure = nil, "" }()
 	data, err := json.Marshal(input)
 	if err != nil || len(data) > 8<<20 {
-		return errMobile
+		return errors.New("插件输入格式无效或超过 8 MiB 限制")
 	}
 	payload, err := vm.rt.ParseJSON(data)
 	if err != nil {
-		return errMobile
+		return mobileFailure(op, "invalid response")
 	}
 	var value moejs.Value
 	err = vm.loop.Run(func(runtime *moejs.Runtime) error {
@@ -669,11 +680,14 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
 		return ctx.Err()
 	}
 	if err != nil {
-		return errMobile
+		if vm.failure != "" {
+			return mobileFailure(op, vm.failure)
+		}
+		return mobileFailure(op, err.Error())
 	}
 	if state, result, ok := moejs.PromiseResult(value); ok {
 		if state != moejs.PromiseFulfilled {
-			return errMobile
+			return mobileFailure(op, vm.failure)
 		}
 		value = result
 	}
@@ -681,8 +695,11 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
 		return nil
 	}
 	raw, err := vm.rt.AppendJSON(nil, value)
-	if err != nil || len(raw) > 8<<20 || json.Unmarshal(raw, output) != nil {
-		return errMobile
+	if len(raw) > 8<<20 {
+		return errors.New("插件返回结果超过 8 MiB 限制")
+	}
+	if err != nil || json.Unmarshal(raw, output) != nil {
+		return mobileFailure(op, "invalid response")
 	}
 	return ctx.Err()
 }

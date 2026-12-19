@@ -5,6 +5,60 @@ import Foundation
 import SwiftUI
 import UIKit
 
+final class NativeLocalWeb: NSObject, URLSessionTaskDelegate {
+  private static func loopback(_ url: URL) -> URLComponents? {
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          parts.scheme?.lowercased() == "http", let host = parts.host?.lowercased(),
+          ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host),
+          let port = parts.port, (1...65535).contains(port),
+          parts.user == nil, parts.password == nil, parts.percentEncodedPath == "/" else { return nil }
+    return parts
+  }
+
+  static func matches(base: URL, target: URL) -> Bool {
+    guard let source = loopback(base), let page = loopback(target) else { return false }
+    return source.host?.lowercased() == page.host?.lowercased() && source.port == page.port
+  }
+
+  static func authenticatedURL(base: URL, target: URL) -> URL? {
+    guard matches(base: base, target: target), var page = loopback(target),
+          let key = loopback(base)?.queryItems?.first(where: { $0.name == "k" && $0.value?.isEmpty == false }) else { return nil }
+    page.queryItems = (page.queryItems ?? []).filter { $0.name != "k" } + [key]
+    return page.url
+  }
+
+  static func probeRequest(_ base: URL) -> URLRequest? {
+    guard var source = loopback(base) else { return nil }
+    source.path = "/manifest.json"
+    source.query = nil
+    source.fragment = nil
+    guard let url = source.url else { return nil }
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+    request.httpMethod = "HEAD"
+    request.httpShouldHandleCookies = false
+    return request
+  }
+
+  static func responds(_ base: URL) async -> Bool {
+    guard let request = probeRequest(base) else { return false }
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    config.timeoutIntervalForResource = request.timeoutInterval
+    let session = URLSession(configuration: config, delegate: NativeLocalWeb(), delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
+    guard let (_, response) = try? await session.data(for: request),
+          let http = response as? HTTPURLResponse else { return false }
+    return http.url == request.url && http.statusCode == 200
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+    completionHandler(nil)
+  }
+}
+
 struct NativeCoreStartFailure: Error {
   var message: String
 }
@@ -184,7 +238,7 @@ final class NativeHostModel: ObservableObject {
   private var pendingSharedInboxFile: URL?
   @Published private(set) var incomingSheetActive = false
   private(set) var localWebSessionReady = false
-  private var sceneIsActive = false
+  private(set) var sceneIsActive = false
   private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
   private var backgroundExecution = NativeBackgroundExecutionWindow()
   private var backgroundExecutionPurpose: NativeBackgroundExecutionPurpose?
@@ -227,9 +281,13 @@ final class NativeHostModel: ObservableObject {
       : "后台任务已关闭。iOS 挂起应用后无法接收新请求。"
   }
 
+  func localSessionExpired() {
+    localWebSessionReady = false
+  }
+
   func finished(_ page: NativePageSession) {
     if !page.pageIsRemote, localState == .running, let base = localURL, let url = page.pageURL,
-       url.scheme == base.scheme, url.host == base.host, url.port == base.port {
+       NativeLocalWeb.matches(base: base, target: url) {
       localWebSessionReady = true
       if page === home { plugins.schedulePreload() }
     }
@@ -322,14 +380,15 @@ final class NativeHostModel: ObservableObject {
   func updateActivity(_ phase: ScenePhase) {
     switch phase {
     case .active:
+      let resuming = appActivity == .background
       sceneIsActive = true
       appActivity = .foreground
       syncSupport()
       backgroundSupport.resumeIfNeeded()
       endBackgroundGrace()
       backgroundAttemptedThisActivation = false
-      home.synchronize()
-      plugins.synchronize()
+      home.synchronize(resuming: resuming)
+      plugins.synchronize(resuming: resuming)
       webShare.refreshIfEnabled()
       refreshLocalGatewayInfo()
       if case .restoreMissingLocalPage = NativeLifecyclePolicy.foregroundPageAction(
@@ -352,6 +411,8 @@ final class NativeHostModel: ObservableObject {
       beginBackgroundGraceIfNeeded(for: .localWork)
     case .inactive:
       sceneIsActive = false
+      home.pauseRecovery()
+      plugins.pauseRecovery()
       webShare.hideKey()
       hideLocalGatewayAPIKey()
       syncSupport()

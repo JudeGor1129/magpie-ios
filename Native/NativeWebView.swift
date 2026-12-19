@@ -23,7 +23,7 @@ struct NativeWebScreen: View {
   }
 
   private var pageTitle: String {
-    selection?.title ?? (requestedView == "plugins" ? "插件" : "Magpie")
+    (hasPageFailure ? nil : pageControls.activePlugin?.title) ?? selection?.title ?? (requestedView == "plugins" ? "插件" : "Magpie")
   }
 
   private var navigationAnimation: Animation? {
@@ -287,11 +287,21 @@ struct NativeWebScreen: View {
         }
         if !pageControls.pluginPages.isEmpty {
           Section("插件页面") {
+            if let current = pageControls.activePlugin {
+              Button { pageControls.perform(.plugins, model: model) } label: {
+                Label("返回插件列表", systemImage: "chevron.backward")
+              }
+              if !session.pageIsRemote && current.key.hasPrefix("plugin-magpie-chatgpt-usage") {
+                Button { session.usageBridge.permissionMenu() } label: {
+                  Label("官网用量权限", systemImage: "hand.raised")
+                }
+              }
+            }
             ForEach(pageControls.pluginPages) { page in
               Button {
                 pageControls.openPluginPage(page.key, model: model)
               } label: {
-                Label(page.title, systemImage: "puzzlepiece.extension")
+                Label(page.title, systemImage: pageControls.activePlugin?.key == page.key ? "checkmark" : page.isGPTFree ? "person.2.crop.square.stack" : "puzzlepiece.extension")
               }
               .accessibilityIdentifier("magpie.web.pluginPage.\(page.key)")
             }
@@ -363,7 +373,7 @@ struct NativeWebScreen: View {
   }
 
   private var hasPageFailure: Bool {
-    !session.pageIsLoading && session.pageMessage.contains("无法加载")
+    session.hasPageFailure
   }
 
   private var pageStatusSummary: String {
@@ -390,6 +400,29 @@ struct NativeWebScreen: View {
     case .failed:
       return .red
     }
+  }
+}
+
+struct NativeNavigationGate<Navigation: AnyObject> {
+  private var current: Navigation?
+  private var awaitingStart = false
+
+  mutating func request(_ navigation: Navigation?) {
+    current = navigation
+    awaitingStart = navigation != nil
+  }
+
+  mutating func start(_ navigation: Navigation?) -> Bool {
+    guard let navigation, !awaitingStart || current === navigation else { return false }
+    current = navigation
+    awaitingStart = false
+    return true
+  }
+
+  mutating func complete(_ navigation: Navigation?) -> Bool {
+    guard let navigation, current === navigation else { return false }
+    request(nil)
+    return true
   }
 }
 
@@ -427,6 +460,9 @@ struct NativeMagpieWebView: UIViewRepresentable {
     configuration.mediaTypesRequiringUserActionForPlayback = .all
     let scripts: WKUserContentController = configuration.userContentController
     scripts.addUserScript(WKUserScript(source: Self.nativeShellScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+    if !session.pageIsRemote {
+      scripts.addScriptMessageHandler(session.usageBridge, contentWorld: .page, name: WebsiteUsageBridge.channel)
+    }
     scripts.add(link, contentWorld: .defaultClient, name: NativePageTheme.channel)
     scripts.add(link, contentWorld: .defaultClient, name: NativePageControls.channel)
     scripts.add(link, contentWorld: .defaultClient, name: NativePageControls.pluginPagesChannel)
@@ -473,7 +509,8 @@ struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     let firstFrame: NativeFirstFrame = NativeFirstFrame()
-    private var recoveredTermination: Bool = false
+    private var navigations = NativeNavigationGate<WKNavigation>()
+    private var responseFailure: NativePageFailure?
     private weak var model: NativeHostModel?
     private weak var webView: WKWebView?
     private var lastRequestedURL: URL?
@@ -531,29 +568,39 @@ struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     func update(url: URL?, reloadRevision: Int) {
-      guard let webView, let url, instance == session?.pageDataStoreIdentifier,
+      guard let webView, let url, let session, session.retained === webView,
+            instance == session.pageDataStoreIdentifier, !session.hasPageFailure,
             lastRequestedURL != url || lastReloadRevision != reloadRevision else { return }
       let refreshing = lastRequestedURL == url && canRefresh
       lastRequestedURL = url
       lastReloadRevision = reloadRevision
+      responseFailure = nil
       if refreshing, let current = webView.url, isTrustedOrigin(current),
-         NativeUsageEndpoint(current) == NativeUsageEndpoint(url), webView.reload() != nil { return }
-      webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 45))
+         NativeUsageEndpoint(current) == NativeUsageEndpoint(url), let navigation = webView.reload() {
+        navigations.request(navigation)
+        return
+      }
+      let load = webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 45))
+      navigations.request(load)
+      if load == nil {
+        Task { @MainActor [weak self] in
+          guard let self, self.isActive, self.lastReloadRevision == reloadRevision else { return }
+          self.session?.fail(.stalled)
+        }
+      }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
       guard isActive, self.webView === webView, let session else { return }
+      navigations.request(nil)
+      canRefresh = false
       firstFrame.protect()
-      guard !recoveredTermination else {
-        session.pageDidFail(NSError(domain: "MagpieWebContent", code: 1))
-        return
-      }
-      recoveredTermination = true
       session.recoverTerminatedPage()
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-      guard isActive else { return }
+      guard isActive, self.webView === webView, navigations.start(navigation) else { return }
+      responseFailure = nil
       canRefresh = false
       firstFrame.beginNavigation()
       session?.pageDidStart()
@@ -565,28 +612,35 @@ struct NativeMagpieWebView: UIViewRepresentable {
 
     private var isActive: Bool {
       guard let webView, let session else { return false }
-      return pageControls?.webView === webView && instance == session.pageDataStoreIdentifier
+      return !session.hasPageFailure && pageControls?.webView === webView && instance == session.pageDataStoreIdentifier
         && lastRequestedURL == session.pageURL && lastReloadRevision == session.pageReloadRevision
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-      guard isActive else { return }
+      guard isActive, self.webView === webView, navigations.complete(navigation) else { return }
+      if let responseFailure {
+        session?.fail(responseFailure)
+        return
+      }
       canRefresh = true
       appliedBottom = nil
       applyBottom(CGFloat(bottom))
-      recoveredTermination = false
       firstFrame.revealWhenPainted()
       session?.pageDidFinish()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-      guard isActive else { return }
+      guard isActive, self.webView === webView, navigations.complete(navigation) else { return }
       session?.pageDidFail(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-      guard isActive else { return }
-      session?.pageDidFail(error)
+      guard isActive, self.webView === webView, navigations.complete(navigation) else { return }
+      session?.pageDidFail(error, provisional: true)
+      if session?.documentID != nil {
+        canRefresh = true
+        firstFrame.revealWhenPainted()
+      }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -617,6 +671,12 @@ struct NativeMagpieWebView: UIViewRepresentable {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
       if navigationResponse.canShowMIMEType {
+        if isActive, self.webView === webView, navigationResponse.isForMainFrame,
+           let response = navigationResponse.response as? HTTPURLResponse,
+           let url = response.url, isTrustedOrigin(url), let target = session?.pageURL, target.path == url.path {
+          let localRoot = instance == nil && model?.localURL.map { NativeLocalWeb.matches(base: $0, target: url) } == true
+          responseFailure = NativePageFailure.response(status: response.statusCode, localRoot: localRoot)
+        }
         decisionHandler(.allow)
       } else if #available(iOS 14.5, *) {
         decisionHandler(.download)

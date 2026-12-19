@@ -28,28 +28,92 @@ class MobileResponse {
     this.statusText = String(value.statusText || '')
     this.url = String(value.url || '')
     this.headers = new MobileHeaders(value.headers)
-    this._bytes = value.bodyBase64 ? Uint8Array.from(mobileIO('base64Decode', value.bodyBase64, 'base64').match(/../g) || [], byte => parseInt(byte, 16)) : null
-    this._text = typeof value.body === 'string' ? value.body : value.body == null ? '' : String(value.body)
+    const body = value.body
+    this._bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : ArrayBuffer.isView(body) ? new Uint8Array(body.buffer,body.byteOffset,body.byteLength) : null
+    this._base64 = value.bodyBase64 || ''
+    this._text = typeof body === 'string' ? body : body == null || this._bytes ? null : String(body)
     this.bodyUsed = false
   }
   get ok() { return this.status >= 200 && this.status < 300 }
-  async text() { this.bodyUsed = true; return this._bytes ? new TextDecoder().decode(this._bytes) : this._text }
+  async text() {
+    this.bodyUsed = true
+    if (this._text != null) return this._text
+    const bytes = this._bytes || Buffer.from(this._base64,'base64')
+    return typeof TextDecoder === 'function' ? new TextDecoder().decode(bytes) : Buffer.from(bytes).toString()
+  }
   async json() { return JSON.parse(await this.text()) }
   async arrayBuffer() {
     this.bodyUsed = true
-    const bytes = this._bytes || mobileUtf8(this._text)
+    const bytes = this._bytes || (this._base64 ? Buffer.from(this._base64,'base64') : mobileUtf8(this._text ?? ''))
     return bytes.slice().buffer
   }
   clone() {
-    return new MobileResponse({status:this.status,statusText:this.statusText,url:this.url,headers:this.headers,body:this._text,bodyBase64:this._bytes ? mobileIO('base64Encode',mobileHex(this._bytes),'base64') : ''})
+    return new MobileResponse({status:this.status,statusText:this.statusText,url:this.url,headers:this.headers,body:this._bytes?.slice() ?? this._text,bodyBase64:this._base64})
+  }
+}
+if (!globalThis.DOMException) globalThis.DOMException = class extends Error {
+  constructor(message, name = 'Error') { super(message); this.name = name }
+}
+const mobileAbortError = () => new DOMException('Operation cancelled','AbortError')
+const mobileTimeoutError = () => new DOMException('Operation timed out','TimeoutError')
+class MobileAbortSignal {
+  constructor(deadline = Infinity, sources = []) {
+    this.deadline = deadline
+    this.sources = sources
+    this.listeners = new Set()
+    this.stopped = false
+    this.timer = null
+    this.check = () => { void this.aborted }
+  }
+  static timeout(ms) {
+    if (!Number.isSafeInteger(ms) || ms < 0 || ms > 2147483647) throw new RangeError('Invalid timeout')
+    return new MobileAbortSignal(Date.now() + ms)
+  }
+  static any(signals) {
+    const all = Array.from(signals)
+    return new MobileAbortSignal(all.reduce((end, item) => Math.min(end, item.deadline ?? Infinity), Infinity), all)
+  }
+  static abort(reason) { const item = new MobileAbortSignal(); item.stop(reason); return item }
+  get aborted() {
+    if (!this.stopped) {
+      const source = this.sources.find(item => item.aborted)
+      if (source) this.stop(source.reason)
+      else if (Date.now() >= this.deadline) this.stop(mobileTimeoutError())
+    }
+    return this.stopped
+  }
+  get reason() { return this.aborted ? this.cause : undefined }
+  throwIfAborted() { if (this.aborted) throw this.cause }
+  addEventListener(name, fn) {
+    if (name !== 'abort' || typeof fn !== 'function' || this.aborted) return
+    if (!this.listeners.size) {
+      for (const source of this.sources) source.addEventListener?.('abort',this.check)
+      if (!this.sources.length && Number.isFinite(this.deadline)) this.timer = setTimeout(this.check,Math.max(0,this.deadline-Date.now()))
+    }
+    this.listeners.add(fn)
+  }
+  detach() {
+    if (this.timer != null) clearTimeout(this.timer)
+    this.timer = null
+    for (const source of this.sources) source.removeEventListener?.('abort',this.check)
+  }
+  removeEventListener(name, fn) {
+    if (name === 'abort' && this.listeners.delete(fn) && !this.listeners.size) this.detach()
+  }
+  stop(reason = mobileAbortError()) {
+    if (this.stopped) return
+    this.stopped = true
+    this.cause = reason
+    this.detach()
+    const event = {type:'abort',target:this}
+    for (const fn of this.listeners) fn.call(this,event)
+    this.listeners.clear()
+    if (typeof this.onabort === 'function') this.onabort(event)
   }
 }
 class MobileAbortController {
-  constructor() {
-    const listeners = new Set()
-    this.signal = {aborted:false, addEventListener(name, fn){ if (name === 'abort') listeners.add(fn) }, removeEventListener(name, fn){ listeners.delete(fn) }, throwIfAborted(){ if (this.aborted) throw new Error('aborted') }}
-    this.abort = () => { if (this.signal.aborted) return; this.signal.aborted = true; for (const fn of listeners) fn() }
-  }
+  constructor() { this.signal = new MobileAbortSignal() }
+  abort(reason) { this.signal.stop(reason) }
 }
 class MobileURLSearchParams {
   constructor(value = '') {
@@ -106,21 +170,45 @@ const Response = globalThis.Response || MobileResponse
 globalThis.Headers = Headers
 globalThis.Response = Response
 globalThis.AbortController = globalThis.AbortController || MobileAbortController
+globalThis.AbortSignal = globalThis.AbortSignal || MobileAbortSignal
+if (typeof AbortSignal.timeout !== 'function') AbortSignal.timeout = MobileAbortSignal.timeout
+if (typeof AbortSignal.any !== 'function') AbortSignal.any = MobileAbortSignal.any
+if (!globalThis.Request) globalThis.Request = class {
+  constructor(input, init = {}) {
+    this.url = String(input?.url || input)
+    this.method = String(init.method || input?.method || 'GET').toUpperCase()
+    this.headers = new Headers(init.headers ?? input?.headers)
+    this.signal = init.signal ?? input?.signal ?? new AbortController().signal
+    this.body = init.body ?? input?.body ?? null
+  }
+  clone() { return new Request(this) }
+  async text() { return this.body == null ? '' : this.body instanceof ArrayBuffer || ArrayBuffer.isView(this.body) ? Buffer.from(this.body).toString() : String(this.body) }
+  async json() { return JSON.parse(await this.text()) }
+  async arrayBuffer() { return Buffer.from(this.body ?? '').buffer }
+}
 globalThis.fetch = async (input, init = {}) => {
+  const abort = init.signal ?? input?.signal
+  if (abort?.aborted) throw abort.reason ?? mobileAbortError()
   const url = typeof input === 'string' ? input : String(input?.url || input)
   const method = String(init.method || input?.method || 'GET')
   const headers = mobileHeaderEntries(input?.headers)
   Object.assign(headers, mobileHeaderEntries(init.headers))
-  const value = init.body == null ? null : init.body
+  const value = init.body ?? input?.body ?? null
   let body = '', bodyBase64 = ''
   if (typeof value === 'string') body = value
-  else if (typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams) body = value.toString()
+  else if (value instanceof URLSearchParams) {
+    body = value.toString()
+    if (!headers['content-type']) headers['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8'
+  }
   else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
     const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
     bodyBase64 = mobileIO('base64Encode', mobileHex(bytes), 'base64')
   } else if (value != null) body = String(value)
   const request = {method, headers, body, bodyBase64, proxy:mobileFetchProxy}
+  if (Number.isFinite(abort?.deadline)) request.timeoutMs = Math.max(1,Math.ceil(abort.deadline - Date.now()))
   const raw = await mobileIO('fetch', url, JSON.stringify(request))
+  if (abort?.aborted) throw abort.reason ?? mobileAbortError()
+  if (raw?.timeout) throw mobileTimeoutError()
   if (raw?.error) throw new Error(raw.error)
   return new MobileResponse({...raw, url:raw?.url || url})
 }
@@ -575,23 +663,150 @@ const mobileZlib = (() => {
   return Object.freeze(api)
 })()
 
-const require = name => {
-  const core = name.startsWith('node:') ? name.slice(5) : name
-  if (core === 'child_process') return mobileChildProcess
-  if (core === 'zlib') return mobileZlib
-  if (core === 'fs') return mobileFS
-  if (core === 'fs/promises') return mobileFSPromises
-  if (core === 'path' || core === 'path/posix') return mobilePath
-  if (core === 'os') return mobileSystem
-  if (core === 'url') return mobileURLModule
-  if (core === 'buffer') return {Buffer}
-  if (name === 'bun') return Bun
-  if (name === '@opencode-ai/plugin') return {tool}
-  if (name === '@opencode-ai/plugin/bun/node:crypto') return crypto
-  if (name === 'node:crypto' || name === 'crypto') return crypto
-  if (name === 'node:http' || name === 'http') return http
-  throw new Error('iPhone 暂不支持此依赖')
-}
+const mobileNet = (() => {
+  const isIPv4 = value => {
+    if (typeof value !== 'string' || value.length > 15) return false
+    const octets = value.split('.')
+    return octets.length === 4 && octets.every(s => /^(0|[1-9][0-9]{0,2})$/.test(s) && Number(s) < 256)
+  }
+  const isIPv6 = value => {
+    if (typeof value !== 'string' || value.length > 300 || !value.includes(':')) return false
+    const zone = value.indexOf('%')
+    if (zone >= 0) {
+      if (!/^[0-9a-zA-Z.:-]+$/.test(value.slice(zone+1))) return false
+      value = value.slice(0,zone)
+    }
+    if (value.length > 45) return false
+    if (value.includes('.')) {
+      const last = value.lastIndexOf(':')
+      if (last < 0 || !isIPv4(value.slice(last+1))) return false
+      value = value.slice(0,last) + ':0:0'
+    }
+    const sides = value.split('::')
+    if (sides.length > 2) return false
+    const groups = sides.flatMap(side => side ? side.split(':') : [])
+    return (sides.length === 2 ? groups.length < 8 : groups.length === 8) && groups.every(s => /^[0-9a-fA-F]{1,4}$/.test(s))
+  }
+  function unsupported() {
+    throw Object.assign(new Error('iOS 不支持原始套接字'), {code:'ENOTSUP'})
+  }
+  return Object.freeze({
+    isIP: value => isIPv4(value) ? 4 : isIPv6(value) ? 6 : 0, isIPv4, isIPv6,
+    connect:unsupported, createConnection:unsupported, createServer:unsupported, Socket:unsupported, Server:unsupported
+  })
+})()
+
+const mobileUtil = (() => {
+  function promisify(fn) {
+    if (typeof fn !== 'function') throw new TypeError('Expected a callback function')
+    const custom = fn[promisify.custom]
+    if (custom !== undefined) {
+      if (typeof custom !== 'function') throw new TypeError('Invalid custom promisifier')
+      return custom
+    }
+    function wrapped(...args) {
+      return new Promise((resolve, reject) => {
+        fn.call(this, ...args, (err, value) => err ? reject(err) : resolve(value))
+      })
+    }
+    Object.defineProperty(wrapped, promisify.custom, {value:wrapped})
+    return wrapped
+  }
+  promisify.custom = Symbol.for('nodejs.util.promisify.custom')
+  function inherits(child, parent) {
+    if (typeof child !== 'function' || typeof parent !== 'function' || !parent.prototype || !child.prototype) throw new TypeError('Expected constructors')
+    Object.defineProperty(child, 'super_', {value:parent, configurable:true, writable:true})
+    Object.setPrototypeOf(child.prototype, parent.prototype)
+  }
+  const types = Object.freeze({
+    isArrayBuffer: value => value instanceof ArrayBuffer,
+    isAnyArrayBuffer: value => value instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && value instanceof SharedArrayBuffer),
+    isArrayBufferView: value => ArrayBuffer.isView(value),
+    isDataView: value => value instanceof DataView,
+    isTypedArray: value => ArrayBuffer.isView(value) && !(value instanceof DataView),
+    isUint8Array: value => value instanceof Uint8Array,
+    isNativeError: value => value instanceof Error,
+    isPromise: value => value instanceof Promise,
+    isDate: value => value instanceof Date,
+    isRegExp: value => value instanceof RegExp,
+    isMap: value => value instanceof Map,
+    isSet: value => value instanceof Set
+  })
+  function inspect(value, options = {}) {
+    const seen = new Set()
+    let remaining = 100
+    function render(item, depth) {
+      if (typeof item === 'string') return "'" + item.slice(0,1024).replace(/['\\\n\r\t]/g, c => c === "'" ? "\\'" : JSON.stringify(c).slice(1,-1)) + (item.length > 1024 ? "…'" : "'")
+      if (typeof item === 'function') return '[Function' + (item.name ? ': '+item.name : '') + ']'
+      if (item === null || typeof item !== 'object' || item instanceof RegExp || item instanceof Date || item instanceof Error) return String(item)
+      if (seen.has(item)) return '[Circular]'
+      const array = Array.isArray(item)
+      if (depth < 0) return array ? '[Array]' : '[Object]'
+      seen.add(item)
+      const parts = []
+      for (const key in item) {
+        if (!Object.prototype.hasOwnProperty.call(item, key)) continue
+        if (--remaining < 0) { parts.push('…'); break }
+        const field = Object.getOwnPropertyDescriptor(item, key)
+        parts.push((array ? '' : key.slice(0,128)+': ') + (field.get || field.set ? '[Accessor]' : render(field.value, depth-1)))
+      }
+      seen.delete(item)
+      return (array ? '[' : '{') + (parts.length ? ' '+parts.join(', ')+' ' : '') + (array ? ']' : '}')
+    }
+    return render(value, Number.isInteger(options?.depth) ? Math.min(options.depth, 5) : 2)
+  }
+  inspect.custom = Symbol.for('nodejs.util.inspect.custom')
+  function format(...args) {
+    const text = value => typeof value === 'string' ? value : inspect(value)
+    if (args.length < 2 || typeof args[0] !== 'string') return args.map(text).join(' ')
+    let i = 1
+    const first = args[0].replace(/%[%sdifjoO]/g, token => {
+      if (token === '%%') return '%'
+      if (i >= args.length) return token
+      const value = args[i++]
+      if (token === '%s') return String(value)
+      if (token === '%d') return String(Number(value))
+      if (token === '%i') return String(parseInt(value))
+      if (token === '%f') return String(parseFloat(value))
+      if (token === '%j') return JSON.stringify(value)
+      return inspect(value)
+    })
+    return [first, ...args.slice(i).map(text)].join(' ')
+  }
+  return Object.freeze({promisify, inherits, types, format, inspect, isBuffer:Buffer.isBuffer,
+    TextEncoder:globalThis.TextEncoder, TextDecoder:globalThis.TextDecoder})
+})()
+
+const require = (() => {
+  const builtins = Object.assign(Object.create(null), {
+    crypto, http, fs:mobileFS, 'fs/promises':mobileFSPromises, os:mobileSystem,
+    path:mobilePath, 'path/posix':mobilePath, url:mobileURLModule, buffer:Object.freeze({Buffer}),
+    zlib:mobileZlib, module:{}, net:mobileNet, util:mobileUtil
+  })
+  if (!workerArgs) builtins.child_process = mobileChildProcess
+  const core = name => name.startsWith('node:') ? name.slice(5) : name
+  const isBuiltin = name => typeof name === 'string' && !!builtins[core(name)]
+  const load = name => {
+    if (isBuiltin(name)) return builtins[core(name)]
+    if (name === 'bun') return Bun
+    if (!workerArgs && name === '@opencode-ai/plugin') return {tool}
+    if (!workerArgs && name === '@opencode-ai/plugin/bun/node:crypto') return crypto
+    throw new Error('iPhone 暂不支持此依赖')
+  }
+  load.resolve = name => { load(name); return name }
+  const createRequire = source => {
+    if (typeof source !== 'string' && !(source instanceof URL)) throw new TypeError('Invalid plugin module URL')
+    const file = typeof source === 'string' && source.startsWith('file:') ? mobileFileURL(source) : source
+    if (!mobileFSPath(file).resource) throw new TypeError('Invalid plugin module path')
+    return load
+  }
+  builtins.module = Object.freeze({
+    createRequire, isBuiltin, builtinModules:Object.freeze(Object.keys(builtins)),
+    get Module() { return builtins.module }
+  })
+  return Object.freeze(load)
+})()
+module.require = require
 ;(function(module, exports, require) {
 __IOS_BUNDLE__
 })(module, module.exports, require)
@@ -663,6 +878,7 @@ const providerFactories = () => {
   const out = [], seen = new Set()
   const add = fn => { if (typeof fn === 'function' && !seen.has(fn)) { seen.add(fn); out.push(fn) } }
   const def = api.default
+  if (typeof api === 'function') add(api)
   if (def && typeof def === 'object' && ('server' in def || 'id' in def || 'tui' in def)) add(def.server)
   else for (const value of Object.values(api)) {
     if (typeof value === 'function') add(value)
@@ -670,35 +886,47 @@ const providerFactories = () => {
   }
   return out
 }
-const providerClient = payload => ({
+let providerScope = null
+let providerChoices = {}
+const providerAccount = id => providerScope?.provider === id ? providerScope.authAccount || id : id
+const providerCurrentAuth = id => providerScope && providerScope.provider === id && providerScope.auth?.type ? structuredClone(providerScope.auth) : undefined
+const providerClient = () => ({
   auth: {
-    get: async opts => {
-      const id = opts?.path?.id ?? opts?.id ?? payload.provider
-      return {data:id === payload.provider ? payload.auth : undefined}
-    },
+    get: async opts => ({data:providerCurrentAuth(opts?.path?.id ?? opts?.id ?? providerScope?.provider)}),
     set: async opts => {
       const id = opts?.path?.id ?? opts?.id ?? opts?.providerID
       const body = opts?.body ?? opts?.auth
-      const account = id === payload.provider && payload.authAccount ? payload.authAccount : id
-      if (typeof id !== 'string' || !body || typeof body !== 'object') throw new Error('auth.set needs an id and record')
-      mobileIO('authSet', id, account, JSON.stringify(body))
+      if (!providerScope?.authAccount || id !== providerScope.provider || !body || typeof body !== 'object') throw new Error('auth.set requires the active account')
+      const raw = JSON.stringify(body)
+      mobileIO('authSet', id, providerScope.authAccount, raw)
+      providerScope.auth = JSON.parse(raw)
       return {data:true}
     },
     remove: async () => { throw new Error('iOS bundled provider auth removal is unsupported') },
-    lock: async (opts, fn) => typeof fn === 'function' ? fn(payload.auth) : undefined
+    lock: async (opts, fn) => fn(providerCurrentAuth(opts?.path?.id ?? opts?.id))
   },
   config: {get: async () => ({data:providerConfig})},
   tui: {showToast: async () => ({data:true})},
   app: {log: async () => ({data:true})}
 })
-const providerInput = payload => ({
-  client:providerClient(payload),
-  project:{},
-  directory:providerSpec,
-  worktree:providerSpec,
-  serverUrl:'http://127.0.0.1',
+const providerOptionValues = id => {
+  const values = {}
+  for (const option of providerAuth(id)?.hooks.auth.options || []) {
+    if (!option || !/^[a-z0-9_-]{1,40}$/.test(option.key)) continue
+    const value = providerChoices?.[id]?.[option.key]
+    values[option.key] = typeof value === 'boolean' ? value : option.default === true
+  }
+  return values
+}
+const providerInput = () => ({
+  client:providerClient(),
+  project:{id:'magpie',worktree:'/package',time:{created:Date.now()}},
+  directory:'/package',
+  worktree:'/package',
+  experimental_workspace:{register() {}},
+  serverUrl:new URL('http://127.0.0.1:4096'),
   $:async () => { throw new Error('iOS bundled provider shell is unsupported') },
-  magpie:{option:(_, key) => providerOptions[key], options:() => providerOptions}
+  magpie:{account:providerAccount,option:(id,key) => providerOptionValues(id)[key] ?? providerOptions[key],options:id => id ? providerOptionValues(id) : {...providerOptions}}
 })
 const providerAuth = id => providerHooks.find(row => row.hooks?.auth?.provider === id)
 const providerHook = id => providerHooks.find(row => row.hooks?.provider?.id === id)
@@ -711,25 +939,29 @@ const providerMetadata = id => {
 async function providerInit(payload = {}) {
   providerSpec = String(payload.spec || '')
   providerOptions = {...(payload.options || {})}
+  providerChoices = payload.choices || {}
   const initial = payload.config && typeof payload.config === 'object' ? structuredClone(payload.config) : {}
   if (!initial.provider) initial.provider = {}
   providerConfig = initial
   providerHooks = []
-  const input = providerInput(payload)
-  const def = api.default
-  const direct = def && typeof def === 'object' && (def.auth || def.provider) ? [def] : []
+  const input = providerInput()
+  const def = api.default ?? api
+  const direct = def && typeof def === 'object' && (def.auth?.provider || def.provider?.id) ? [def] : []
   if (direct.length) providerHooks.push({hooks:direct[0],spec:providerSpec})
-  for (const factory of providerFactories()) {
+  for (const factory of direct.length && def === api ? [] : providerFactories()) {
     const hooks = await factory(input, providerOptions)
     if (hooks && typeof hooks === 'object') providerHooks.push({hooks,spec:providerSpec})
   }
   for (const row of providerHooks) if (typeof row.hooks.config === 'function') await row.hooks.config(providerConfig)
   return [...new Set(providerHooks.map(row => row.hooks?.auth?.provider).filter(id => typeof id === 'string' && id.length > 0))]
 }
-const providerMethods = auth => (Array.isArray(auth?.methods) ? auth.methods : []).map(method => ({
+const providerSignInMethods = auth => (Array.isArray(auth?.methods) ? auth.methods : []).filter(method => method?.type === 'api' || method?.type === 'oauth')
+const providerMethods = auth => providerSignInMethods(auth).map(method => ({
   type:String(method?.type || ''), label:String(method?.label || ''), labels:method?.labels,
-  placeholder:method?.placeholder, keyless:method?.keyless === true, keyAsked:method?.keyAsked === true
-})).filter(method => method.type === 'api' || method.type === 'oauth')
+  placeholder:method?.placeholder,
+  keyless:method?.type === 'api' && typeof method.authorize === 'function' && method.keyless === true,
+  keyAsked:method?.type === 'api' && typeof method.authorize === 'function' && Array.isArray(method.prompts) && method.prompts.some(p => p?.type === 'password')
+}))
 const providerModels = (models, provider) => Object.entries(models || {}).filter(([, model]) => model && model.status !== 'deprecated').map(([key, model]) => {
   const api = typeof model.api === 'object' && model.api ? model.api : {}
   const limit = model.limit || {}
@@ -760,17 +992,26 @@ async function providerList(payload = {}) {
     let models = cfg.models || provider.hook.models || {}
     const stopped = Array.isArray(payload.off) && payload.off.includes(id)
     const other = Array.isArray(payload.only) && !payload.only.includes(providerSpec) && !payload.with?.includes(id) && !payload.ask?.includes(id)
+    let fellBack = false
     if (typeof models === 'function') models = {}
     if (!stopped && !other && typeof provider.hook.models === 'function') {
       const proxy = payload.proxies?.[id]?.[account] ?? payload.proxies?.[id]?.[''] ?? payload.proxy ?? ''
       mobileFetchProxy = String(proxy || '')
-      const got = await provider.hook.models({
-        id, name:provider.name, npm:provider.npm, api:provider.api, website:provider.website,
-        options:cfg.options || {}, models:cfg.models || {}
-      }, {auth, signal, options:cfg.options || {}, ...(Array.isArray(payload.refresh) && payload.refresh.includes(id) ? {refresh:true} : {})})
-      if (got && typeof got === 'object') models = got
+      providerScope = {provider:id,authAccount:account,auth}
+      try {
+        const got = await provider.hook.models(providerLoaderInfo(provider), {auth:providerCurrentAuth(id), signal, options:cfg.options || {}, ...(Array.isArray(payload.refresh) && payload.refresh.includes(id) ? {refresh:true} : {})})
+        if (got && typeof got === 'object') models = got
+        fellBack = got?.[Symbol.for('magpie.fellBack')] === true
+      } catch {
+        signal.throwIfAborted()
+        fellBack = true
+      } finally {
+        providerScope = payload
+        mobileFetchProxy = ''
+      }
     }
     rows.push({
+      fellBack, quiet:stopped || other, listError:fellBack ? '插件未能获取服务商模型列表' : '',
       id, spec:provider.spec, name:provider.name, npm:provider.npm, api:provider.api, website:provider.website,
       methods:methodRows, single:provider.single, usage:typeof provider.auth.usage === 'function',
       checkin:typeof provider.auth.checkin === 'function', calls:typeof provider.auth.calls === 'function',
@@ -780,18 +1021,26 @@ async function providerList(payload = {}) {
   }
   return rows
 }
+const providerLoaderInfo = provider => {
+  const {id,name,npm,api,website,cfg,hook} = provider
+  const models = cfg.models || (typeof hook.models === 'object' ? hook.models : {})
+  return structuredClone({id,name,npm,api,website,source:'config',env:cfg.env || [],models,options:cfg.options || {}})
+}
+const providerLoader = async provider => {
+  if (typeof provider.auth.loader !== 'function' || !providerScope?.auth?.type) return {}
+  return await provider.auth.loader(async () => providerCurrentAuth(provider.id),providerLoaderInfo(provider)) || {}
+}
 let providerLoadCache = null
 async function providerLoad(payload = {}) {
   mobileFetchProxy = String(payload.proxy || '')
   const provider = providerMetadata(payload.provider)
   if (!provider.auth.provider) throw new Error('provider auth hook is unavailable')
-  let result = {}
-  if (typeof provider.auth.loader === 'function') result = await provider.auth.loader(async () => payload.auth || {}, {id:provider.id, name:provider.name, npm:provider.npm, api:provider.api, website:provider.website}) || {}
-  providerLoadCache = {provider:provider.id, account:String(payload.authAccount || payload.account || ''), result}
+  providerLoadCache = null
+  const result = await providerLoader(provider)
+  if (payload.fetchPair && typeof result.fetch === 'function') providerLoadCache = {provider:provider.id, account:String(payload.authAccount || payload.account || ''), result}
   const apiKey = result.apiKey || (payload.auth?.type === 'api' ? payload.auth.key : '') || ''
-  const headers = {}
-  if (result.headers && typeof result.headers === 'object') for (const [key, value] of Object.entries(result.headers)) headers[key] = String(value)
-  return {baseURL:String(result.baseURL || provider.api || ''), apiKey:String(apiKey), headers, fetch:typeof result.fetch === 'function'}
+  const headers = mobileHeaderEntries(result.headers)
+  return {baseURL:typeof result.baseURL === 'string' ? result.baseURL : '', apiKey:String(apiKey), headers, fetch:typeof result.fetch === 'function'}
 }
 async function providerFetch(payload = {}) {
   mobileFetchProxy = String(payload.proxy || '')
@@ -799,7 +1048,7 @@ async function providerFetch(payload = {}) {
   const account = String(payload.authAccount || payload.account || '')
   let result = providerLoadCache?.provider === provider.id && providerLoadCache?.account === account ? providerLoadCache.result : null
   providerLoadCache = null
-  if (!result && typeof provider.auth.loader === 'function') result = await provider.auth.loader(async () => payload.auth || {}, {id:provider.id, name:provider.name, npm:provider.npm, api:provider.api, website:provider.website}) || {}
+  if (!result) result = await providerLoader(provider)
   if (typeof result?.fetch !== 'function') return {response:null}
   const input = payload.fetchRequest || {}
   const requestHeaders = new MobileHeaders(result.headers)
@@ -829,7 +1078,7 @@ const providerApplies = (prompt, inputs) => {
 async function providerPrompt(payload = {}) {
   const provider = providerMetadata(payload.provider)
   const index = Number(payload.method || 0)
-  const method = provider.auth.methods?.[index]
+  const method = providerSignInMethods(provider.auth)[index]
   if (!method) throw new Error('no sign-in method')
   const inputs = payload.inputs || {}
   if (typeof method.ask === 'function') return {prompt:(await method.ask(inputs)) || null}
@@ -839,12 +1088,12 @@ async function providerPrompt(payload = {}) {
   }
   return {prompt:null}
 }
-function providerValidate(payload = {}) {
+async function providerValidate(payload = {}) {
   const provider = providerMetadata(payload.provider)
-  const method = provider.auth.methods?.[Number(payload.method || 0)]
+  const method = providerSignInMethods(provider.auth)[Number(payload.method || 0)]
   const prompt = method?.prompts?.find(item => item.key === payload.key)
-  const result = typeof prompt?.validate === 'function' ? prompt.validate(String(payload.value || '')) : null
-  return {error:result ? String(result.message || result) : null}
+  const result = typeof prompt?.validate === 'function' ? await prompt.validate(String(payload.value || '')) : null
+  return {error:result ? '插件未通过输入校验，请检查格式后重试' : null}
 }
 function providerReleaseResources(servers, keys) {
   for (const serverID of servers || []) {
@@ -871,7 +1120,7 @@ async function providerAuthorize(payload = {}) {
   mobileFetchProxy = String(payload.proxy || '')
   const provider = providerMetadata(payload.provider)
   const index = Number(payload.method || 0)
-  const method = provider.auth.methods?.[index]
+  const method = providerSignInMethods(provider.auth)[index]
   if (!method || method.type !== 'oauth' || typeof method.authorize !== 'function') throw new Error('not an oauth method')
   const inputs = method.prompts?.length ? payload.inputs || {} : undefined
   const previousServers = new Set(mobileHttpServers.keys())
@@ -975,7 +1224,7 @@ async function providerAPIKey(payload = {}) {
   mobileFetchProxy = String(payload.proxy || '')
   const provider = providerMetadata(payload.provider)
   const index = Number(payload.method || 0)
-  const method = provider.auth.methods?.[index]
+  const method = providerSignInMethods(provider.auth)[index]
   if (!method || method.type !== 'api') throw new Error('not an API key method')
   if (typeof method.authorize !== 'function') return {type:'success',key:String(payload.key || ''),metadata:providerSelectedAnswers(method,payload.inputs)}
   const result = await method.authorize(payload.inputs || {}, {signal})
@@ -987,11 +1236,27 @@ async function providerInfo(payload = {}) {
   return {id:provider.id,single:provider.single,methods:providerMethods(provider.auth)}
 }
 async function providerSetOptions(payload = {}) {
-  if (payload.options && typeof payload.options === 'object') Object.assign(providerOptions, payload.options)
+  providerChoices = payload.options && typeof payload.options === 'object' ? payload.options : {}
+  providerLoadCache = null
   return true
 }
 
 export async function mobile(op, payload = {}) {
+  if (!op.startsWith('provider')) return mobileDispatch(op,payload)
+  providerScope = payload
+  mobileFetchProxy = String(payload?.proxy || '')
+  try {
+    return await mobileDispatch(op,payload)
+  } catch (error) {
+    try { mobileIO('failure',String(error?.name || '') + ' ' + String(error?.message || error || '').slice(0,2048)) } catch {}
+    throw new Error('Provider operation failed')
+  } finally {
+    providerScope = null
+    mobileFetchProxy = ''
+  }
+}
+
+async function mobileDispatch(op, payload = {}) {
   if (op === 'workerHTTP' && workerArgs) return providerDispatchHTTP(payload.server,payload.raw)
   if (op === 'providerInit') return providerInit(payload)
   if (op === 'providerOptions') return providerSetOptions(payload)

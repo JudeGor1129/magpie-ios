@@ -1,11 +1,62 @@
 import SwiftUI
 import WebKit
 
+enum NativePageFailure: Equatable {
+  case terminated, stalled, network, unresponsive, unauthorized, other
+
+  static func lostDocument(_ error: Error) -> Bool {
+    guard let failure = error as? WKError else { return false }
+    return failure.code == .webContentProcessTerminated || failure.code == .webViewInvalidated
+  }
+
+  static func response(status: Int, localRoot: Bool) -> Self? {
+    if status == 401 { return localRoot ? .unauthorized : nil }
+    if status == 408 || (500...599).contains(status) { return .network }
+    return nil
+  }
+}
+
+struct NativePageRecovery {
+  enum Action: Equatable { case none, rebuild, probe }
+  private(set) var failure: NativePageFailure?
+  private var attempted = false
+  private var finished: ContinuousClock.Instant?
+
+  mutating func fail(_ cause: NativePageFailure, at now: ContinuousClock.Instant = .now) {
+    if let finished, finished.duration(to: now) >= .seconds(30) { attempted = false }
+    finished = nil
+    failure = cause
+  }
+
+  mutating func finish(at now: ContinuousClock.Instant = .now) {
+    failure = nil
+    finished = now
+  }
+
+  mutating func retry(automatic: Bool) {
+    attempted = automatic
+    failure = nil
+    finished = nil
+  }
+
+  func action(active: Bool, local: Bool, resuming: Bool) -> Action {
+    guard active, !attempted, let failure else { return .none }
+    switch failure {
+    case .terminated, .stalled: return .rebuild
+    case .unauthorized: return local ? .rebuild : .none
+    case .network: return local ? .probe : (resuming ? .rebuild : .none)
+    case .unresponsive: return local && resuming ? .probe : .none
+    case .other: return .none
+    }
+  }
+}
+
 @MainActor
 final class NativePageSession: ObservableObject {
   weak var host: NativeHostModel?
   let isPlugin: Bool
   let controls: NativePageControls = NativePageControls()
+  lazy var usageBridge = WebsiteUsageBridge(session: self)
   private(set) var retained: WKWebView?
   @Published private(set) var pageURL: URL?
   @Published private(set) var pageDataStoreIdentifier: UUID?
@@ -16,7 +67,12 @@ final class NativePageSession: ObservableObject {
   @Published private(set) var generation: UUID = UUID()
   private(set) var theme: NativePageTheme = .system
   private var pendingView: String?
-  private var recoverOnShow: Bool = false
+  private var recovery = NativePageRecovery()
+  private var previousDocument: UUID?
+  private var deadline: Task<Void, Never>?
+  private var probe: Task<Void, Never>?
+  var hasPageFailure: Bool { recovery.failure != nil && !pageIsLoading }
+  private var recoveryAllowed: Bool { canPresent && host?.sceneIsActive == true && !evicted }
   private var pendingRefresh: Bool = false
   private var visible: Bool = false
   private var announced: Bool?
@@ -32,7 +88,8 @@ final class NativePageSession: ObservableObject {
     return host?.remoteConnections.first(where: { $0.id == id })?.name ?? "远程"
   }
   var currentPageStatus: String {
-    pageIsRemote ? "远程 Magpie Web 管理界面" : host?.localState.title ?? "未连接"
+    if !pageIsRemote, recovery.failure == .unresponsive { return "本机网页服务未响应" }
+    return pageIsRemote ? "远程 Magpie Web 管理界面" : host?.localState.title ?? "未连接"
   }
   var canPresent: Bool { visible && host?.appActivity == .foreground }
 
@@ -47,6 +104,9 @@ final class NativePageSession: ObservableObject {
       applyPageTheme(.system)
       pendingRefresh = false
     }
+    pauseRecovery()
+    recovery = NativePageRecovery()
+    previousDocument = nil
     if visible { evicted = false }
     pendingView = pending
     pageDataStoreIdentifier = store
@@ -55,7 +115,7 @@ final class NativePageSession: ObservableObject {
     pageIsLoading = url != nil
     documentID = nil
     pageReloadRevision += 1
-    recoverOnShow = false
+    armDeadline()
   }
 
   func openLocalView(_ view: String) {
@@ -63,7 +123,7 @@ final class NativePageSession: ObservableObject {
       host?.setNotice("请先启动本地 Magpie 服务。")
       return
     }
-    if view == "plugins", isPlugin, !pageIsRemote, pageURL != nil, !pageMessage.contains("无法加载") { return }
+    if view == "plugins", isPlugin, !pageIsRemote, pageURL != nil, !hasPageFailure { return }
     if host.localWebSessionReady, let url = destination(base, view: view) {
       begin(url, message: "正在加载本地 Magpie 页面。")
     } else {
@@ -86,11 +146,16 @@ final class NativePageSession: ObservableObject {
   }
 
   func pageDidStart() {
+    usageBridge.invalidate()
+    if let documentID { previousDocument = documentID; self.documentID = nil }
     if !pageIsLoading { pageIsLoading = true }
-    if documentID != nil { documentID = nil }
+    armDeadline()
   }
 
   func pageDidFinish() {
+    pauseRecovery()
+    recovery.finish()
+    previousDocument = nil
     pageIsLoading = false
     pageMessage = pageIsRemote ? "远程 Magpie 页面已加载。" : "Magpie 页面已加载。"
     documentID = UUID()
@@ -100,22 +165,112 @@ final class NativePageSession: ObservableObject {
     synchronize()
   }
 
-  func pageDidFail(_ error: Error) {
-    if (error as NSError).code == NSURLErrorCancelled { return }
+  func pageDidFail(_ error: Error, provisional: Bool = false) {
+    let failure = error as NSError
+    if failure.domain == NSURLErrorDomain {
+      switch failure.code {
+      case NSURLErrorCancelled:
+        if provisional, let previousDocument {
+          pauseRecovery()
+          self.previousDocument = nil
+          documentID = previousDocument
+          pageIsLoading = false
+          host?.finishLocalPageWork()
+          synchronize()
+          return
+        }
+        fail(.network)
+      case NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
+           NSURLErrorNotConnectedToInternet, NSURLErrorCannotFindHost:
+        fail(.network)
+      default: fail(.other)
+      }
+    } else if NativePageFailure.lostDocument(error) {
+      recoverTerminatedPage()
+    } else {
+      fail(.other)
+    }
+  }
+
+  func fail(_ cause: NativePageFailure) {
+    guard pageURL != nil, !evicted else { return }
+    pauseRecovery()
+    if documentID != nil, let current = controls.current, current.isPage, let base = pageURL {
+      pageURL = destination(base, view: current.rawValue) ?? base
+    }
+    recovery.fail(cause)
+    previousDocument = nil
+    documentID = nil
+    announced = nil
     pageIsLoading = false
     pageMessage = "无法加载 Magpie 页面，请检查连接后重试。"
+    if cause == .stalled { retained?.stopLoading() }
+    if cause == .unauthorized, !pageIsRemote { host?.localSessionExpired() }
     host?.finishLocalPageWork()
+    synchronize()
   }
 
   func reloadPage() {
-    guard pageURL != nil else { return }
-    recoverOnShow = false
+    retry(automatic: false)
+  }
+
+  private func retry(automatic: Bool) {
+    guard let target = pageURL else { return }
+    if recovery.failure == .unauthorized, !pageIsRemote {
+      guard let host, host.localState == .running, let base = host.localURL,
+            let url = NativeLocalWeb.authenticatedURL(base: base, target: target) else { return }
+      pageURL = url
+    }
+    pauseRecovery()
+    if recovery.failure != nil { discard() }
+    recovery.retry(automatic: automatic)
     pageDidStart()
     pageReloadRevision += 1
   }
 
   func recoverTerminatedPage() {
-    if canPresent { reloadPage() } else { recoverOnShow = true }
+    fail(.terminated)
+  }
+
+  func pauseRecovery() {
+    deadline?.cancel()
+    deadline = nil
+    probe?.cancel()
+    probe = nil
+  }
+
+  private func armDeadline(resuming: Bool = false) {
+    guard deadline == nil, recoveryAllowed, pageURL != nil, pageIsLoading else { return }
+    let checkInterruptedLoad = resuming && retained?.isLoading == false
+    deadline = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: .seconds(checkInterruptedLoad ? 1 : 50))
+      guard !Task.isCancelled, let self, self.pageIsLoading, self.recoveryAllowed else { return }
+      if checkInterruptedLoad, self.retained?.isLoading != false {
+        self.deadline = nil
+        self.armDeadline()
+        return
+      }
+      self.fail(.stalled)
+    }
+  }
+
+  private func checkLocalWeb() {
+    guard probe == nil, let host, host.localState == .running,
+          let base = host.localURL, let target = pageURL, NativeLocalWeb.matches(base: base, target: target) else { return }
+    probe = Task { @MainActor [weak self, weak host] in
+      let responding = await NativeLocalWeb.responds(base)
+      guard !Task.isCancelled, let self, let host else { return }
+      self.probe = nil
+      guard self.recoveryAllowed, !self.pageIsRemote, self.pageURL == target,
+            host.localState == .running, host.localURL == base,
+            self.recovery.action(active: true, local: true, resuming: true) == .probe else { return }
+      if responding {
+        self.retry(automatic: true)
+      } else {
+        self.recovery.fail(.unresponsive)
+        self.pageMessage = "无法加载 Magpie 页面，本机网页服务未响应，请稍后重试。"
+      }
+    }
   }
 
   func cache(_ web: WKWebView) {
@@ -124,6 +279,9 @@ final class NativePageSession: ObservableObject {
   }
 
   func discard() {
+    usageBridge.invalidate(revoke: true)
+    pauseRecovery()
+    previousDocument = nil
     preloader?.cancel()
     preloader = nil
     guard let web = retained else { return }
@@ -134,6 +292,7 @@ final class NativePageSession: ObservableObject {
     web.navigationDelegate = nil
     web.uiDelegate = nil
     let scripts: WKUserContentController = web.configuration.userContentController
+    scripts.removeScriptMessageHandler(forName: WebsiteUsageBridge.channel, contentWorld: .page)
     scripts.removeScriptMessageHandler(forName: NativePageTheme.channel, contentWorld: .defaultClient)
     scripts.removeScriptMessageHandler(forName: NativePageControls.channel, contentWorld: .defaultClient)
     scripts.removeScriptMessageHandler(forName: NativePageControls.pluginPagesChannel, contentWorld: .defaultClient)
@@ -154,11 +313,12 @@ final class NativePageSession: ObservableObject {
     }
     evicted = true
     discard()
-    recoverOnShow = false
+    recovery = NativePageRecovery()
     pageIsLoading = false
   }
 
   func setVisible(_ value: Bool) {
+    let resumed = value && !visible
     visible = value
     if value {
       host?.applyPageTheme(theme)
@@ -168,7 +328,7 @@ final class NativePageSession: ObservableObject {
       }
       if !isPlugin, documentID != nil { host?.plugins.schedulePreload() }
     }
-    synchronize()
+    synchronize(resuming: resumed)
   }
 
   func refreshData() {
@@ -176,13 +336,31 @@ final class NativePageSession: ObservableObject {
     synchronize()
   }
 
-  func synchronize() {
-    if recoverOnShow && canPresent { reloadPage(); return }
-    guard let web = retained, documentID != nil, !pageIsLoading else { return }
+  func synchronize(resuming: Bool = false) {
+    if !recoveryAllowed { pauseRecovery() }
+    switch recovery.action(active: recoveryAllowed && !pageIsLoading, local: !pageIsRemote, resuming: resuming) {
+    case .rebuild: retry(automatic: true); return
+    case .probe: checkLocalWeb(); return
+    case .none: break
+    }
+    armDeadline(resuming: resuming)
+    guard let web = retained, let documentID, !pageIsLoading else { return }
+    if resuming, recoveryAllowed, web.url == nil, !web.isLoading {
+      recoverTerminatedPage()
+      return
+    }
     let show: Bool = canPresent
     if show != announced {
       announced = show
-      web.evaluateJavaScript(show ? "window.magpieWindowVisibility?.(true);void 0" : "window.magpieWindowVisibility?.(false);void 0", completionHandler: nil)
+      if !show { usageBridge.invalidate() }
+      web.evaluateJavaScript(show ? "window.magpieUsageVisibility?.(true);window.magpieWindowVisibility?.(true);void 0" : "window.magpieUsageVisibility?.(false);window.magpieWindowVisibility?.(false);void 0") { [weak self, weak web] _, error in
+        guard let self, let web, self.retained === web, self.documentID == documentID,
+              self.announced == show, let error else { return }
+        self.announced = nil
+        if NativePageFailure.lostDocument(error) {
+          self.recoverTerminatedPage()
+        }
+      }
     }
     if show, pendingRefresh, !web.isLoading, let host {
       pendingRefresh = false

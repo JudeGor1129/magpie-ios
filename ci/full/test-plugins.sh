@@ -44,6 +44,10 @@ test_failure=0
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui -run '^(TestIOSWebShareHandler|TestIOSLibrary|TestMobileMarket)' ./internal/gui ./internal/library
 ) | tee -a build/full/tests/plugins.jsonl || test_failure=1
+(
+  cd build/core/source
+  go test -json -count=1 -timeout 3m -tags nogui -run '^TestIOSWebsiteUsageRoster$' ./internal/provider
+) | tee -a build/full/tests/plugins.jsonl || test_failure=1
 [[ "$test_failure" == 0 ]] || exit 1
 python3 - <<'PY'
 import json
@@ -56,6 +60,13 @@ passed: list[str] = sorted(name for name, action in results.items() if action ==
 failed: list[str] = sorted(name for name, action in results.items() if action == 'fail')
 skipped: list[str] = sorted(name for name, action in results.items() if action == 'skip')
 required: set[str] = {
+  'TestIOSNPMNodeBuiltins',
+  'TestIOSNPMNodeRuntime',
+  'TestIOSNPMNodeWorker',
+  'TestIOSPluginBundleNodeBuiltins',
+  'TestMobileProviderAuthFailureAndScope',
+  'TestIOSWebsiteUsageRoster',
+  'TestIOSWebsiteUsageOriginalZIP',
   'TestWebShareAddressDiscoveryFiltersToPrivateLANInterfaces',
   'TestWebShareBusyCountsActiveWorkButNotLongLivedIdleRequests',
   'TestWebShareConfigPersistsOnlyAddressAndPort',

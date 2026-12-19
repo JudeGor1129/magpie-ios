@@ -56,6 +56,7 @@ struct NativePluginPage: Decodable, Hashable, Identifiable {
   let title: String
 
   var id: String { key }
+  var isGPTFree: Bool { key == "plugin-magpie-gptfree" || key.hasPrefix("plugin-magpie-gptfree-") }
 }
 
 @MainActor
@@ -112,11 +113,17 @@ final class NativePageControls: ObservableObject {
 
   func reset() {
     current = nil
+    activeKey = nil
     instance = nil
     pluginPages = []
   }
   weak var webView: WKWebView?
   @Published private(set) var current: NativePageCommand?
+  @Published private var activeKey: String?
+  var activePlugin: NativePluginPage? {
+    guard let activeKey, session?.pageDataStoreIdentifier == instance else { return nil }
+    return pluginPages.first { $0.key == activeKey }
+  }
   private var instance: UUID?
 
   func selection(for model: NativeHostModel) -> NativePageCommand? {
@@ -127,7 +134,9 @@ final class NativePageControls: ObservableObject {
   func display(_ name: String, in model: NativeHostModel) {
     guard let session else { return }
     let page = NativePageCommand.displayedPage(name, isRemote: session.pageIsRemote)
-    guard current != page || instance != session.pageDataStoreIdentifier else { return }
+    let dynamic = name.hasPrefix("plugin-") && name.utf8.count <= 240 ? name : nil
+    guard current != page || activeKey != dynamic || instance != session.pageDataStoreIdentifier else { return }
+    activeKey = dynamic
     instance = session.pageDataStoreIdentifier
     current = page
   }
@@ -173,7 +182,7 @@ final class NativePageControls: ObservableObject {
     const report = () => {
       const main = document.querySelector('body > main.view[id^="view-"]:not([hidden])')
       const key = main?.id.slice(5)
-      const page = key === 'gallery' ? 'groups' : pages.has(key) ? key : 'other'
+      const page = key === 'gallery' ? 'groups' : pages.has(key) || (main?.classList.contains('plugin-page') && key?.startsWith('plugin-')) ? key : 'other'
       if (page === previous) return
       previous = page
       window.webkit.messageHandlers.\(channel).postMessage(page)

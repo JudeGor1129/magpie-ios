@@ -1404,13 +1404,14 @@ func iosNPMExport(raw json.RawMessage) string {
 }
 
 func IOSPluginModules(middleware bool) []string {
-	modules := []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun", "node:crypto", "crypto", "node:http", "http"}
-	if !middleware {
-		for _, name := range []string{"fs", "fs/promises", "os", "path", "path/posix", "url", "buffer", "zlib", "child_process"} {
-			modules = append(modules, name, "node:"+name)
-		}
+	modules := []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun"}
+	if middleware {
+		return append(modules, "node:crypto", "crypto", "node:http", "http")
 	}
-	return modules
+	for _, name := range iosWorkerNodeModules {
+		modules = append(modules, name, "node:"+name)
+	}
+	return append(modules, "child_process", "node:child_process")
 }
 
 func IOSModuleSource(source, relative string, loader api.Loader) (string, error) {

@@ -26,6 +26,8 @@ def apply(root: Path) -> None:
     file.write('github.com/andybalholm/brotli v1.1.1 h1:PR2pgnyFznKEugtsUo0xLdDop5SKXd5Qf5ysW+7XdTA=\ngithub.com/andybalholm/brotli v1.1.1/go.mod h1:05ib4cKhjx3OQYUY22hTVd34Bc8upXjOLL2rKwwZBoA=\n')
   for filename in ('mobile_worker.go', 'mobile_worker_test.go', 'mobile_workbuddy_test.go', 'mobile_zlib.go', 'mobile_zlib_test.go'):
     (plugins / filename).write_text((overlay / filename).read_text())
+  from mobile_usage import apply as wire_usage
+  wire_usage(root, edit)
   wrapper: str = json.dumps((overlay / 'bun_compat.js').read_text(), ensure_ascii=False)
   (plugins / 'mobile_host.go').write_text((overlay / 'mobile_host.go').read_text() + '\nconst mobileWrapper = ' + wrapper + '\n')
   (plugins / 'mobile_provider.go').write_text((overlay / 'mobile_provider.go').read_text())
