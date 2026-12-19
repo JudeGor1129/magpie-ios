@@ -316,42 +316,48 @@ enum PluginMode: Hashable {
   case local, remote
 }
 
+// Keep conditions in ViewBuilder slot contents: conditional ToolbarContent
+// itself requires iOS 16 even when all of its buttons support iOS 15.
 @MainActor
-struct NativePluginTools: ToolbarContent {
+struct NativePluginTools: View {
   @ObservedObject var model: NativeHostModel
   @Binding var mode: PluginMode
   let showHelp: () -> Void
   let openImporter: () -> Void
 
-  var body: some ToolbarContent {
-    ToolbarItem(placement: .principal) {
-      Picker("插件模式", selection: $mode) {
-        Text("本机").tag(PluginMode.local)
-        Text("远程实例").tag(PluginMode.remote)
-      }
-      .pickerStyle(.segmented)
-      .frame(idealWidth: 144, maxWidth: 168)
-      .accessibilityIdentifier("magpie.plugins.mode")
+  var body: some View {
+    Picker("插件模式", selection: $mode) {
+      Text("本机").tag(PluginMode.local)
+      Text("远程实例").tag(PluginMode.remote)
     }
+    .pickerStyle(.segmented)
+    .frame(idealWidth: 144, maxWidth: 168)
+    .accessibilityIdentifier("magpie.plugins.mode")
+  }
+
+  @ViewBuilder
+  var helpButton: some View {
     if mode == .local {
-      ToolbarItem(placement: .navigationBarLeading) {
-        Button(action: showHelp) {
-          Label("插件使用说明", systemImage: "info.circle").labelStyle(.iconOnly)
-        }
-        .accessibilityIdentifier("magpie.plugins.help")
+      Button(action: showHelp) {
+        Label("插件使用说明", systemImage: "info.circle").labelStyle(.iconOnly)
       }
-      ToolbarItem(placement: .navigationBarTrailing) {
-        Button(action: openImporter) {
-          if model.isImportingLocalPlugin {
-            ProgressView()
-          } else {
-            Label("导入插件", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
-          }
+      .accessibilityIdentifier("magpie.plugins.help")
+    }
+  }
+
+  @ViewBuilder
+  var importButton: some View {
+    if mode == .local {
+      Button(action: openImporter) {
+        if model.isImportingLocalPlugin {
+          ProgressView()
+        } else {
+          Label("导入插件", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
         }
-        .disabled(model.localState != .running || model.isImportingLocalPlugin)
-        .accessibilityLabel(model.isImportingLocalPlugin ? "正在校验并打包" : "导入插件")
-        .accessibilityIdentifier("magpie.plugins.importLocal")
       }
+      .disabled(model.localState != .running || model.isImportingLocalPlugin)
+      .accessibilityLabel(model.isImportingLocalPlugin ? "正在校验并打包" : "导入插件")
+      .accessibilityIdentifier("magpie.plugins.importLocal")
     }
   }
 }

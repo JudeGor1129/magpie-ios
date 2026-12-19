@@ -93,12 +93,19 @@ struct NativeWebScreen: View {
       .navigationTitle(session.showsWeb ? pageTitle : "插件")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        if session.showsWeb { instanceMenu }
-        if let pluginTools {
-          pluginTools
-        } else {
-          pageHeading
-          reloadTool
+        // ToolbarContentBuilder conditions require iOS 16. Keep the slots
+        // unconditional and select their ViewBuilder contents instead.
+        ToolbarItem(placement: .navigationBarLeading) {
+          if session.showsWeb { instanceMenu }
+        }
+        ToolbarItem(placement: .principal) {
+          if let pluginTools { pluginTools } else { pageHeading }
+        }
+        ToolbarItem(placement: .navigationBarLeading) {
+          if let pluginTools { pluginTools.helpButton }
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+          if let pluginTools { pluginTools.importButton } else { reloadTool }
         }
       }
       .magpieWebBars(immersive: immersive)
@@ -158,219 +165,213 @@ struct NativeWebScreen: View {
     .accessibilityIdentifier("magpie.web")
   }
 
-  private var pageHeading: some ToolbarContent {
-    ToolbarItem(placement: .principal) {
-      VStack(spacing: 1) {
-        Text(pageTitle)
-          .font(.headline)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-          .magpieTitleTransition()
-          .animation(navigationAnimation, value: pageTitle)
-          .accessibilityIdentifier("magpie.web.pageTitle")
-          .accessibilityAddTraits(.isHeader)
-        HStack(spacing: 4) {
-          Circle()
-            .fill(statusColor)
-            .frame(width: 5, height: 5)
-            .accessibilityHidden(true)
-          Text(session.currentPageStatus)
-            .accessibilityIdentifier("magpie.web.serviceStatus")
-            .layoutPriority(1)
-          Text("·")
-            .accessibilityHidden(true)
-          Text(pageStatusSummary)
-            .foregroundStyle(hasPageFailure ? Color.red : Color.secondary)
-            .accessibilityLabel(session.pageMessage)
-            .accessibilityIdentifier("magpie.web.pageStatus")
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
+  private var pageHeading: some View {
+    VStack(spacing: 1) {
+      Text(pageTitle)
+        .font(.headline)
         .lineLimit(1)
         .minimumScaleFactor(0.8)
+        .magpieTitleTransition()
+        .animation(navigationAnimation, value: pageTitle)
+        .accessibilityIdentifier("magpie.web.pageTitle")
+        .accessibilityAddTraits(.isHeader)
+      HStack(spacing: 4) {
+        Circle()
+          .fill(statusColor)
+          .frame(width: 5, height: 5)
+          .accessibilityHidden(true)
+        Text(session.currentPageStatus)
+          .accessibilityIdentifier("magpie.web.serviceStatus")
+          .layoutPriority(1)
+        Text("·")
+          .accessibilityHidden(true)
+        Text(pageStatusSummary)
+          .foregroundStyle(hasPageFailure ? Color.red : Color.secondary)
+          .accessibilityLabel(session.pageMessage)
+          .accessibilityIdentifier("magpie.web.pageStatus")
       }
-      .accessibilityElement(children: .contain)
+      .font(.caption2)
+      .foregroundStyle(.secondary)
+      .lineLimit(1)
+      .minimumScaleFactor(0.8)
     }
+    .accessibilityElement(children: .contain)
   }
 
-  private var reloadTool: some ToolbarContent {
-    ToolbarItem(placement: .navigationBarTrailing) {
-      Button {
-        session.reloadPage()
-      } label: {
-        Group {
-          if session.pageIsLoading {
-            ProgressView()
-          } else {
-            Image(systemName: "arrow.clockwise")
-          }
+  private var reloadTool: some View {
+    Button {
+      session.reloadPage()
+    } label: {
+      Group {
+        if session.pageIsLoading {
+          ProgressView()
+        } else {
+          Image(systemName: "arrow.clockwise")
         }
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
       }
-      .accessibilityLabel("刷新")
-      .accessibilityValue(session.pageIsLoading ? "正在加载" : "")
-      .accessibilityIdentifier("magpie.web.refresh")
-      .disabled(session.pageURL == nil || session.pageIsLoading)
+      .frame(minWidth: 44, minHeight: 44)
+      .contentShape(Rectangle())
     }
+    .accessibilityLabel("刷新")
+    .accessibilityValue(session.pageIsLoading ? "正在加载" : "")
+    .accessibilityIdentifier("magpie.web.refresh")
+    .disabled(session.pageURL == nil || session.pageIsLoading)
   }
 
-  private var instanceMenu: some ToolbarContent {
-    ToolbarItem(placement: .navigationBarLeading) {
-      Menu {
-        if session.pageIsRemote || !model.remoteConnections.isEmpty || hasPageFailure {
-          Menu {
-            Button {
-              if session.pageIsRemote || hasPageFailure {
-                if session.isPlugin {
-                  session.selectPluginMode(.local)
-                } else {
-                  session.openLocalView(requestedView)
-                }
-              }
-            } label: {
-              Label("本机 Magpie", systemImage: session.pageIsRemote ? "iphone" : "checkmark")
-            }
-            ForEach(NativeConnection.visible(model.remoteConnections, activeID: session.pageDataStoreIdentifier, filter: "")) { connection in
-              Button {
-                if connection.id != session.pageDataStoreIdentifier || hasPageFailure {
-                  _ = model.openRemote(connection, requestedView: requestedView)
-                }
-              } label: {
-                Label(connection.name, systemImage: connection.id == session.pageDataStoreIdentifier ? "checkmark" : "network")
-              }
-            }
-            if session.pageIsRemote, session.isPlugin {
-              Button { session.selectPluginMode(.remote) } label: {
-                Label("选择远程实例", systemImage: "network")
+  private var instanceMenu: some View {
+    Menu {
+      if session.pageIsRemote || !model.remoteConnections.isEmpty || hasPageFailure {
+        Menu {
+          Button {
+            if session.pageIsRemote || hasPageFailure {
+              if session.isPlugin {
+                session.selectPluginMode(.local)
+              } else {
+                session.openLocalView(requestedView)
               }
             }
           } label: {
-            Label("切换实例", systemImage: "network")
+            Label("本机 Magpie", systemImage: session.pageIsRemote ? "iphone" : "checkmark")
           }
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        if model.isUITest && ProcessInfo.processInfo.environment["MAGPIE_UI_HOT_IMPORT"] == "1" && model.pluginImportRevision == 0 && !session.pageIsRemote {
-          Button("导入回归原包") { model.importTestPage() }
-            .accessibilityIdentifier("magpie.test.importOriginal")
-        }
-        #endif
-        Section("页面插件") {
-          if pageControls.activePlugin != nil {
-            Button { pageControls.perform(.plugins, model: model) } label: {
-              Label("返回插件列表", systemImage: "chevron.backward")
-            }
-          } else if selection != .plugins {
-            pageButton(.plugins)
-          }
-          if !session.pageIsRemote, pageControls.catalogStatus != .unavailable, pageControls.activePlugin?.key.hasPrefix("plugin-magpie-chatgpt-usage") == true {
-            Button { session.usageBridge.permissionMenu() } label: {
-              Label("官网用量权限", systemImage: "hand.raised")
-            }
-          }
-          if pageControls.pluginPages.count > 4 {
-            Menu {
-              pluginButtons
+          ForEach(NativeConnection.visible(model.remoteConnections, activeID: session.pageDataStoreIdentifier, filter: "")) { connection in
+            Button {
+              if connection.id != session.pageDataStoreIdentifier || hasPageFailure {
+                _ = model.openRemote(connection, requestedView: requestedView)
+              }
             } label: {
-              Label("已启用的页面（\(pageControls.pluginPages.count)）", systemImage: "puzzlepiece.extension")
+              Label(connection.name, systemImage: connection.id == session.pageDataStoreIdentifier ? "checkmark" : "network")
             }
-          } else {
-            pluginButtons
           }
-          if pageControls.pluginPages.isEmpty || pluginTools != nil || pageControls.catalogStatus != .ready {
+          if session.pageIsRemote, session.isPlugin {
+            Button { session.selectPluginMode(.remote) } label: {
+              Label("选择远程实例", systemImage: "network")
+            }
+          }
+        } label: {
+          Label("切换实例", systemImage: "network")
+        }
+      }
+      #if DEBUG && targetEnvironment(simulator)
+      if model.isUITest && ProcessInfo.processInfo.environment["MAGPIE_UI_HOT_IMPORT"] == "1" && model.pluginImportRevision == 0 && !session.pageIsRemote {
+        Button("导入回归原包") { model.importTestPage() }
+          .accessibilityIdentifier("magpie.test.importOriginal")
+      }
+      #endif
+      Section("页面插件") {
+        if pageControls.activePlugin != nil {
+          Button { pageControls.perform(.plugins, model: model) } label: {
+            Label("返回插件列表", systemImage: "chevron.backward")
+          }
+        } else if selection != .plugins {
+          pageButton(.plugins)
+        }
+        if !session.pageIsRemote, pageControls.catalogStatus != .unavailable, pageControls.activePlugin?.key.hasPrefix("plugin-magpie-chatgpt-usage") == true {
+          Button { session.usageBridge.permissionMenu() } label: {
+            Label("官网用量权限", systemImage: "hand.raised")
+          }
+        }
+        if pageControls.pluginPages.count > 4 {
+          Menu {
+            pluginButtons
+          } label: {
+            Label("已启用的页面（\(pageControls.pluginPages.count)）", systemImage: "puzzlepiece.extension")
+          }
+        } else {
+          pluginButtons
+        }
+        if pageControls.pluginPages.isEmpty || pluginTools != nil || pageControls.catalogStatus != .ready {
+          refreshCatalog
+        }
+      }
+      Section {
+        if pageControls.canGoBack && pageControls.activePlugin == nil {
+          Button {
+            pageControls.perform(.back, model: model)
+          } label: {
+            Label(NativePageCommand.back.title, systemImage: "chevron.backward")
+          }
+          .disabled(session.pageURL == nil || session.pageIsLoading)
+          .accessibilityIdentifier("magpie.web.back")
+        }
+        Menu {
+          ForEach(NativePageCommand.pages(isRemote: session.pageIsRemote).filter { $0 != .plugins }, id: \.self) { page in
+            pageButton(page)
+          }
+          pageButton(.settings)
+        } label: {
+          Label("切换页面", systemImage: "rectangle.grid.2x2")
+        }
+        .accessibilityIdentifier("magpie.web.pages")
+        Button {
+          withAnimation(navigationAnimation) { immersive = true }
+        } label: {
+          Label("全屏浏览", systemImage: "arrow.up.left.and.arrow.down.right")
+        }
+        .accessibilityIdentifier("magpie.web.enterFullscreen")
+        Button {
+          showingUsage = true
+        } label: {
+          Label("用量速览", systemImage: "chart.bar.xaxis")
+        }
+        .disabled(session.pageURL == nil || session.pageIsLoading || hasPageFailure)
+        .accessibilityIdentifier("magpie.web.usageSummary")
+        Menu {
+          if pluginTools != nil {
+            Button { session.reloadPage() } label: {
+              Label("刷新网页", systemImage: "arrow.clockwise")
+            }
+            .disabled(session.pageURL == nil || session.pageIsLoading)
+            .accessibilityIdentifier("magpie.web.refresh")
+          } else if !pageControls.pluginPages.isEmpty && pageControls.catalogStatus == .ready {
             refreshCatalog
           }
-        }
-        Section {
-          if pageControls.canGoBack && pageControls.activePlugin == nil {
+          if #available(iOS 26.0, *), !session.pageIsRemote {
             Button {
-              pageControls.perform(.back, model: model)
+              showingContinuation = true
             } label: {
-              Label(NativePageCommand.back.title, systemImage: "chevron.backward")
+              Label("锁屏处理", systemImage: "lock.iphone")
             }
-            .disabled(session.pageURL == nil || session.pageIsLoading)
-            .accessibilityIdentifier("magpie.web.back")
+            .accessibilityIdentifier("magpie.web.continuation")
           }
-          Menu {
-            ForEach(NativePageCommand.pages(isRemote: session.pageIsRemote).filter { $0 != .plugins }, id: \.self) { page in
-              pageButton(page)
-            }
-            pageButton(.settings)
-          } label: {
-            Label("切换页面", systemImage: "rectangle.grid.2x2")
-          }
-          .accessibilityIdentifier("magpie.web.pages")
           Button {
-            withAnimation(navigationAnimation) { immersive = true }
+            pageControls.perform(.refresh, model: model)
           } label: {
-            Label("全屏浏览", systemImage: "arrow.up.left.and.arrow.down.right")
+            Label("刷新当前页数据", systemImage: "arrow.clockwise")
           }
-          .accessibilityIdentifier("magpie.web.enterFullscreen")
+          .disabled(session.pageURL == nil || session.pageIsLoading)
+          .accessibilityIdentifier("magpie.web.refreshData")
           Button {
-            showingUsage = true
+            pageControls.perform(.search, model: model)
           } label: {
-            Label("用量速览", systemImage: "chart.bar.xaxis")
+            Label("查找设置", systemImage: "magnifyingglass")
           }
-          .disabled(session.pageURL == nil || session.pageIsLoading || hasPageFailure)
-          .accessibilityIdentifier("magpie.web.usageSummary")
-          Menu {
-            if pluginTools != nil {
-              Button { session.reloadPage() } label: {
-                Label("刷新网页", systemImage: "arrow.clockwise")
-              }
-              .disabled(session.pageURL == nil || session.pageIsLoading)
-              .accessibilityIdentifier("magpie.web.refresh")
-            } else if !pageControls.pluginPages.isEmpty && pageControls.catalogStatus == .ready {
-              refreshCatalog
-            }
-            if #available(iOS 26.0, *), !session.pageIsRemote {
-              Button {
-                showingContinuation = true
-              } label: {
-                Label("锁屏处理", systemImage: "lock.iphone")
-              }
-              .accessibilityIdentifier("magpie.web.continuation")
-            }
-            Button {
-              pageControls.perform(.refresh, model: model)
-            } label: {
-              Label("刷新当前页数据", systemImage: "arrow.clockwise")
-            }
-            .disabled(session.pageURL == nil || session.pageIsLoading)
-            .accessibilityIdentifier("magpie.web.refreshData")
-            Button {
-              pageControls.perform(.search, model: model)
-            } label: {
-              Label("查找设置", systemImage: "magnifyingglass")
-            }
-            .disabled(session.pageURL == nil || session.pageIsLoading)
-            Button {
-              showingBrowser = true
-            } label: {
-              Label("内置浏览器", systemImage: "safari")
-            }
-            .accessibilityIdentifier("magpie.web.browser")
+          .disabled(session.pageURL == nil || session.pageIsLoading)
+          Button {
+            showingBrowser = true
           } label: {
-            Label("更多操作", systemImage: "ellipsis.circle")
+            Label("内置浏览器", systemImage: "safari")
           }
-          .accessibilityIdentifier("magpie.web.more")
+          .accessibilityIdentifier("magpie.web.browser")
+        } label: {
+          Label("更多操作", systemImage: "ellipsis.circle")
         }
-      } label: {
-        if pluginTools != nil {
-          Group {
-            if session.pageIsRemote { instanceLabel } else { Image(systemName: "ellipsis") }
-          }
-            .overlay(alignment: .topTrailing) {
-              Circle().fill(statusColor).frame(width: 6, height: 6).offset(x: 4, y: -6)
-            }
-        } else {
-          instanceLabel
-        }
+        .accessibilityIdentifier("magpie.web.more")
       }
-      .accessibilityLabel("\(session.instanceLabel)，切换实例与页面")
-      .accessibilityValue("\(pageTitle)，\(session.currentPageStatus)，\(pageStatusSummary)" + documentMarker)
-      .accessibilityIdentifier("magpie.web.instanceMenu")
+    } label: {
+      if pluginTools != nil {
+        Group {
+          if session.pageIsRemote { instanceLabel } else { Image(systemName: "ellipsis") }
+        }
+          .overlay(alignment: .topTrailing) {
+            Circle().fill(statusColor).frame(width: 6, height: 6).offset(x: 4, y: -6)
+          }
+      } else {
+        instanceLabel
+      }
     }
+    .accessibilityLabel("\(session.instanceLabel)，切换实例与页面")
+    .accessibilityValue("\(pageTitle)，\(session.currentPageStatus)，\(pageStatusSummary)" + documentMarker)
+    .accessibilityIdentifier("magpie.web.instanceMenu")
   }
 
   private var pluginButtons: some View {
