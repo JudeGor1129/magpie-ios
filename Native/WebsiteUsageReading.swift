@@ -38,7 +38,8 @@ struct UsageReading: Decodable {
   static func official(_ url: URL?) -> Bool {
     guard let url, url.scheme == "https", url.host == "chatgpt.com", url.port == nil,
           url.user == nil, url.absoluteString.hasPrefix("https://chatgpt.com/"), url.fragment == nil else { return false }
-    return ["/settings/usage", "/settings/usage/"].contains(url.path(percentEncoded: true))
+    guard let path = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath else { return false }
+    return ["/settings/usage", "/settings/usage/"].contains(path)
   }
 
   var projection: [String: Any]? {

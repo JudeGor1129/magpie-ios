@@ -105,7 +105,7 @@ struct NativeUsageEndpoint: Equatable {
       guard (1...65535).contains(port) else { return nil }
       components.port = port
     }
-    var path: String = url.path(percentEncoded: true)
+    guard var path = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath else { return nil }
     if path.hasSuffix("/") { path.removeLast() }
     guard !path.contains("//"), !path.hasSuffix("/") else { return nil }
     components.percentEncodedPath = path

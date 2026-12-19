@@ -46,6 +46,11 @@ final class NativeUsageSummaryTests: XCTestCase {
     XCTAssertNotEqual(base, NativeUsageEndpoint(URL(string: "https://example.invalid/other")))
     XCTAssertNotEqual(base, NativeUsageEndpoint(URL(string: "https://example.invalid:4430/magpie")))
     XCTAssertNil(NativeUsageEndpoint(URL(string: "file:///page")))
+    let encoded = NativeUsageEndpoint(URL(string: "https://example.invalid/a%2Fb/%E4%B8%AD%20x/?view=usage#tab"))
+    XCTAssertEqual(encoded?.base, "https://example.invalid/a%2Fb/%E4%B8%AD%20x")
+    XCTAssertNotEqual(encoded, NativeUsageEndpoint(URL(string: "https://example.invalid/a/b/%E4%B8%AD%20x")))
+    XCTAssertEqual(NativeUsageEndpoint(URL(string: "https://example.invalid/"))?.base, "https://example.invalid")
+    XCTAssertNil(NativeUsageEndpoint(URL(string: "https://example.invalid/magpie//")))
   }
 }
 

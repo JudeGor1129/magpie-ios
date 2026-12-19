@@ -5,7 +5,8 @@ import XCTest
 final class WebsiteUsageTests: XCTestCase {
   func testOfficialUsageTargetIsExact() {
     XCTAssertTrue(UsageReading.official(UsageReading.url))
-    for raw in ["http://chatgpt.com/settings/usage", "https://chatgpt.com.evil.invalid/settings/usage", "https://chatgpt.com/settings/usage-old", "https://chatgpt.com:444/settings/usage", "https://chatgpt.com/settings/usage#login", "https://chatgpt.com/auth/login", "https://chatgpt.com/codex/settings/usage"] {
+    XCTAssertTrue(UsageReading.official(URL(string: "https://chatgpt.com/settings/usage/")))
+    for raw in ["http://chatgpt.com/settings/usage", "https://chatgpt.com.evil.invalid/settings/usage", "https://chatgpt.com/settings/usage-old", "https://chatgpt.com:444/settings/usage", "https://chatgpt.com/settings/usage#login", "https://chatgpt.com/auth/login", "https://chatgpt.com/codex/settings/usage", "https://chatgpt.com/%73ettings/usage", "https://chatgpt.com/settings%2Fusage", "https://chatgpt.com/settings/usage%2F"] {
       XCTAssertFalse(UsageReading.official(URL(string:raw)))
     }
   }
