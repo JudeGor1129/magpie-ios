@@ -345,10 +345,9 @@ final class NativePageSession: ObservableObject {
     catalogRevision += 1
     let revision = catalogRevision
     catalogDirty = false
-    web.callAsyncJavaScript(Self.catalogScript, arguments: [:], in: nil, in: .page) { [weak self, weak web] result in
+    MagpieRefreshCatalog(web, Self.catalogScript) { [weak self, weak web] result, error in
       guard let self, let web, self.retained === web, self.documentID == documentID, self.catalogRevision == revision else { return }
-      guard case .success(let result) = result, let count = result as? Int, count >= 0 else {
-        self.catalogDirty = true
+      guard error == nil, let count = result as? Int, count >= 0 else {
         if self.canPresent && manual { self.host?.setNotice("页面插件目录未能读取，请重试。已保留现有入口。") }
         return
       }

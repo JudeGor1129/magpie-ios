@@ -167,3 +167,9 @@ func iosWindowParts() (pages []pluginPage, panels []pluginPanel, failure error) 
   edit(asset, '    panelList = list;', '    if (request !== sequence) return;\n    panelList = list;')
   edit(gui / 'assets/plugins.js', '  async function refresh() {', '''  async function refresh() {
     window.dispatchEvent(new Event('magpie-plugin-change'))''')
+  edit(plugins / 'store.go', '\t_ = json.Unmarshal(b, &l)', '''  if err:=json.Unmarshal(b,&l); err!=nil {
+    leaveUsersOut(&l)
+    return l,err
+  }''')
+  edit(assets / 'plugins.js', '    if (JSON.stringify([mine, providers?.plugins]) === was) return;', '''    if (JSON.stringify([mine, providers?.plugins]) === was) return;
+    window.dispatchEvent(new Event('magpie-plugin-change'))''')

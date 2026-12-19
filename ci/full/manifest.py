@@ -64,8 +64,11 @@ def main() -> None:
   if benchmark.get('upstream') != revision or benchmark.get('base_commit') != '5ab044d' or benchmark.get('parity') is not True or len(benchmark.get('cases', {})) != 8:
     raise SystemExit('Algorithm benchmark evidence is incomplete or uses the wrong baseline')
   code_size: dict[str, Any] = json.loads(Path('build/full/tests/code-size.json').read_text())
-  if code_size.get('baseline_commit') != '5ab044d0a429c79d546e028c3ab93635e171e8ce' or code_size.get('candidate_commit') != source_commit:
+  if code_size.get('baseline_commit') != '5f2bc9f11be8e67866c1a7110d36a103fde41c83' or code_size.get('candidate_commit') != source_commit:
     raise SystemExit('Code size report uses the wrong comparison range')
+  catalog = json.loads(Path('build/full/tests/bench-catalog.json').read_text())
+  if catalog['base'] != code_size['baseline_commit'] or catalog['head'] != source_commit or len(catalog['cases']) != 5:
+    raise SystemExit('Unexpected package catalog baseline')
   sha: str = hashlib.sha256(ipa.read_bytes()).hexdigest()
   manifest: dict[str, Any] = {
     'schema': 1,

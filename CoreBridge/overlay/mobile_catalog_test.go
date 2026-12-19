@@ -107,3 +107,23 @@ func TestIOSNPMCatalogAtomicRead(t *testing.T) {
 		t.Fatal("unreadable catalog treated as uninstall")
 	}
 }
+
+func TestIOSNPMCatalogInvalidActivation(t *testing.T) {
+	iosCatalogFixture(t, 1)
+	raw := []byte(`{"plugins":[{"spec":"one"},{"spec":"two","off":"true"}]}`)
+	if err := writeWhole(ListPath(), raw); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := LoadNow(); err == nil {
+			t.Fatal("invalid activation silently enabled")
+		}
+	}
+	if err := SetOff("one", true); err == nil {
+		t.Fatal("partial state persisted")
+	}
+	current, err := os.ReadFile(ListPath())
+	if err != nil || string(current) != string(raw) {
+		t.Fatal("original settings lost")
+	}
+}
