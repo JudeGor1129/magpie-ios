@@ -1,5 +1,8 @@
 import AVFoundation
 import Combine
+#if DEBUG && targetEnvironment(simulator)
+import CryptoKit
+#endif
 import Darwin
 import Foundation
 import SwiftUI
@@ -325,6 +328,15 @@ final class NativeHostModel: ObservableObject {
     }
     worker.async { [weak self] in
       let result = Self.startCore(rootPath: rootPath)
+      #if DEBUG && targetEnvironment(simulator)
+      let environment = ProcessInfo.processInfo.environment
+      if case .success = result, environment["MAGPIE_UI_TEST"] == "1",
+         let archive = environment["MAGPIE_UI_ORIGINAL_PAGE"].flatMap({ Data(base64Encoded: $0) }),
+         archive.count == 11757,
+         SHA256.hash(data: archive).map({ String(format: "%02x", $0) }).joined() == "23dac0bdca240fe4b52f76203bf8ba4526d46ae8f75d412c15ec249b6c65a059" {
+        _ = Self.importPluginBundleCore(archive: archive, isSource: false)
+      }
+      #endif
       Task { @MainActor [weak self] in
         guard let self else { return }
         guard generation == self.startGeneration else {

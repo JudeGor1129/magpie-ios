@@ -98,6 +98,8 @@ targets:
     platform: iOS
     sources:
       - path: Tests/UI
+      - path: CoreBridge/overlay/testdata/ChatGPT-Usage-1.1.0.zip
+        buildPhase: resources
     dependencies:
       - target: Magpie
     settings:
