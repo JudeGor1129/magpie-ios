@@ -588,7 +588,7 @@ final class NativeSmokeTests: XCTestCase {
   func testSettingsDestinationsAreAccessibleOffline() {
     let app: XCUIApplication = launchProviders("dark")
     app.tabBars.buttons["设置"].tap()
-    for (key, title) in [("about", "关于 Magpie"), ("updates", "版本更新"), ("backup", "GitHub 备份")] {
+    for (key, title) in [("about", "关于 Magpie"), ("updates", "版本更新")] {
       let link: XCUIElement = app.descendants(matching: .any)["magpie.settings." + key].firstMatch
       for _ in 0..<5 where !link.isHittable { app.swipeUp() }
       XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 6))
@@ -606,6 +606,15 @@ final class NativeSmokeTests: XCTestCase {
       bar.buttons.firstMatch.tap()
       XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
     }
+    let sync: XCUIElement = app.buttons["magpie.settings.sync"].firstMatch
+    for _ in 0..<4 where !sync.isHittable { app.swipeUp() }
+    XCTAssertTrue(sync.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    sync.tap()
+    assertRootTabs(in: app, selected: "Magpie")
+    assertPage("网页设置", in: app)
+    let destination: XCUIElement = app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "WebDAV", "GitHub")).firstMatch
+    XCTAssertTrue(destination.waitForExistence(timeout: 20))
+    capture(app, "Magpie-Settings-Sync")
   }
 
   func testDarkStartAndLocalUsage() throws {

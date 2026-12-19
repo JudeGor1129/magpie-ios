@@ -30,6 +30,14 @@ final class NativeLocalWeb: NSObject, URLSessionTaskDelegate {
     return page.url
   }
 
+  static func syncURL(base: URL, ready: Bool) -> URL? {
+    guard var parts: URLComponents = loopback(base) else { return nil }
+    parts.fragment = nil
+    parts.queryItems = [URLQueryItem(name: "view", value: "settings"), URLQueryItem(name: "tab", value: "sync"), URLQueryItem(name: "locale", value: "zh")]
+    guard let page: URL = parts.url else { return nil }
+    return ready ? page : authenticatedURL(base: base, target: page)
+  }
+
   static func probeRequest(_ base: URL) -> URLRequest? {
     guard var source = loopback(base) else { return nil }
     source.path = "/manifest.json"

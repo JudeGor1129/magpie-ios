@@ -67,8 +67,6 @@ def main() -> None:
       raise SystemExit('Missing compiled application icon metadata')
     if 'public.zip-archive' not in json.dumps(app.get('CFBundleDocumentTypes', [])):
       raise SystemExit('Missing document registration for plugin archives')
-    if requested_bundle + '.backup' not in app.get('BGTaskSchedulerPermittedIdentifiers', []) or 'processing' not in app.get('UIBackgroundModes', []):
-      raise SystemExit('Missing background backup registration')
     extension_root: str = app_root + 'PlugIns/MagpieShare.appex/'
     extension: dict[str, Any] = plistlib.loads(archive.read(extension_root + 'Info.plist'))
     extension_executable: str = extension_root + extension['CFBundleExecutable']

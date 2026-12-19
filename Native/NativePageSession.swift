@@ -191,6 +191,16 @@ final class NativePageSession: ObservableObject {
     openLocalView("plugins")
   }
 
+  func openLocalSync() -> Bool {
+    guard !isPlugin, let host, host.localState == .running, let base: URL = host.localURL,
+          let url: URL = NativeLocalWeb.syncURL(base: base, ready: host.localWebSessionReady) else {
+      host?.setNotice("请先启动本地 Magpie 服务。")
+      return false
+    }
+    begin(url, message: "正在打开本机同步与备份。")
+    return true
+  }
+
   func openLocalView(_ view: String) {
     guard !isPlugin || pluginDestination == .local else { return }
     guard let host, host.localState == .running, let base = host.localURL else {

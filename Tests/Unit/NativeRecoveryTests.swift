@@ -2,6 +2,19 @@ import XCTest
 @testable import Magpie
 
 final class NativeRecoveryTests: XCTestCase {
+  func testLocalSyncDestinationUsesOnlyLocalSettings() throws {
+    let base: URL = try XCTUnwrap(URL(string: "http://127.0.0.1:5555/?view=providers&k=fixture&tab=other#ignored"))
+    let ready: URL = try XCTUnwrap(NativeLocalWeb.syncURL(base: base, ready: true))
+    XCTAssertEqual(ready.absoluteString, "http://127.0.0.1:5555/?view=settings&tab=sync&locale=zh")
+    XCTAssertEqual(NativeLocalWeb.syncURL(base: base, ready: false), NativeLocalWeb.authenticatedURL(base: base, target: ready))
+    XCTAssertNil(NativeLocalWeb.syncURL(base: ready, ready: false))
+    for raw: String in ["https://example.invalid/", "http://localhost:5555/admin", "http://example.invalid:5555/"] {
+      let invalid: URL = try XCTUnwrap(URL(string: raw))
+      XCTAssertNil(NativeLocalWeb.syncURL(base: invalid, ready: true))
+      XCTAssertNil(NativeLocalWeb.syncURL(base: invalid, ready: false))
+    }
+  }
+
   @MainActor
   func testCancelledFirstLoadUnlocksRetryWithoutChangingInstance() throws {
     let page = NativePageSession(plugins: false)

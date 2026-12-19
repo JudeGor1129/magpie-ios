@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct NativeSettingsScreen: View {
   @ObservedObject var model: NativeHostModel
   @ObservedObject var updates: NativeUpdateCenter
+  var onOpenSync: () -> Void
   var onShareFile: (URL) -> Void
   @State private var showingStop = false
   @State private var showingFileImporter = false
@@ -77,12 +78,11 @@ struct NativeSettingsScreen: View {
           }
 
           Section("数据与应用") {
-            NavigationLink {
-              SnapshotView(center: .shared)
-            } label: {
-              Label("GitHub 备份", systemImage: "lock.icloud")
+            Button(action: onOpenSync) {
+              Label("同步与备份", systemImage: "arrow.triangle.2.circlepath.icloud")
             }
-            .accessibilityIdentifier("magpie.settings.backup")
+            .accessibilityIdentifier("magpie.settings.sync")
+            .accessibilityHint("打开本机 Magpie 的同步与备份设置")
             NavigationLink {
               NativeUpdatesView(center: updates)
             } label: {

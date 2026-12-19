@@ -51,7 +51,6 @@ targets:
       - framework: build/core/MagpieCore.xcframework
         embed: false
       - sdk: BackgroundTasks.framework
-      - sdk: libsqlite3.tbd
       - sdk: WebKit.framework
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework

@@ -37,7 +37,6 @@ struct NativeRootView: View {
       .magpieOnChange(of: scenePhase, initial: true) { _, phase in
         if phase == .active {
           updates.checkIfNeeded()
-          SnapshotCenter.shared.foreground()
         }
       }
       .nativeUpdatePrompt(updates, blocked: showingImport || showingRemoteLink || showingNotice ||
@@ -89,7 +88,9 @@ struct NativeRootView: View {
   }
 
   private var settingsTab: some View {
-    NativeSettingsScreen(model: model, updates: updates) { url in
+    NativeSettingsScreen(model: model, updates: updates, onOpenSync: {
+      if model.home.openLocalSync() { selectedTab = 0 }
+    }) { url in
       shareItem = NativeShareItem(url: url)
     }
     .magpieTabSurface()
