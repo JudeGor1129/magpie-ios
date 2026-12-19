@@ -269,6 +269,21 @@ final class NativeHostModel: ObservableObject {
         ?? fileManager.temporaryDirectory
       baseURL = applicationSupport.appendingPathComponent("Magpie", isDirectory: true)
     }
+    #if DEBUG && targetEnvironment(simulator)
+    if testing, environment["MAGPIE_UI_LONG_PROVIDERS"] == "1" {
+      let directory: URL = baseURL.appendingPathComponent("config/magpie", isDirectory: true)
+      let providers: [[String: Any]] = (1...48).map { index in
+        ["id": "fixture-\(index)", "name": "列表供应商 \(index)", "chat": "https://fixture-\(index).invalid/v1/chat/completions", "models": ["fixture-\(index)"]]
+      }
+      do {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data: Data = try JSONSerialization.data(withJSONObject: ["providers": providers])
+        try data.write(to: directory.appendingPathComponent("providers.json"), options: .atomic)
+      } catch {
+        preconditionFailure("无法准备供应商列表测试数据")
+      }
+    }
+    #endif
     storageRoot = baseURL
     let connectionRepository: NativeConnectionRepository = NativeConnectionRepository(rootURL: baseURL)
     repository = connectionRepository

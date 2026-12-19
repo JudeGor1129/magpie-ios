@@ -187,37 +187,6 @@ final class NativePageControls: ObservableObject {
     current = page
   }
 
-  private static var longProviderList: String {
-    #if DEBUG
-    let environment = ProcessInfo.processInfo.environment
-    if environment["MAGPIE_UI_TEST"] == "1", environment["MAGPIE_UI_LONG_PROVIDERS"] == "1" {
-      return """
-      const list = document.querySelector('#view-providers > #providers')
-      const sheet = document.getElementById('addSheet')
-      if (list && sheet) {
-        const populate = () => {
-          if (sheet.hidden || list.childElementCount) return
-          const rows = document.createDocumentFragment()
-          for (let i = 1; i <= 48; i++) {
-            const row = document.createElement('div')
-            row.className = 'row provider'
-            row.textContent = `列表供应商 ${i}`
-            rows.append(row)
-          }
-          list.append(rows)
-          list.hidden = false
-        }
-        const redraw = new MutationObserver(populate)
-        redraw.observe(list, {childList: true})
-        redraw.observe(sheet, {attributeFilter: ['hidden']})
-        populate()
-      }
-      """
-    }
-    #endif
-    return ""
-  }
-
   static let channel = "magpieDisplayedPage"
   static let pluginPagesChannel = "magpiePluginPages"
   static let catalogChannel = "magpieCatalog"
@@ -288,7 +257,6 @@ final class NativePageControls: ObservableObject {
       window.addEventListener('magpie-plugin-index', () => { sent = undefined; reportPages() })
       reportPages()
     }
-    \(longProviderList)
   })()
   """
   }
@@ -343,9 +311,11 @@ final class NativePageControls: ObservableObject {
         body.web.window #view-providers :is(.add-tools,.provider-discovery .actions) { min-width: 0; max-width: 100%; }
         body.web.window #addSheet .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
         body.web.window #addSheet .grid:has(> .tile.two) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+        body.web.window #view-providers > #pvHead,
         body.web.window #view-providers > .after-list {
           position: relative; inset: auto; z-index: auto; margin: 0;
         }
+        body.web.window #view-providers > #pvHead::before,
         body.web.window #view-providers > .after-list::before,
         body.web.window #view-plugins .pm-manual::before { content: none; }
         body.web.window #view-providers > .after-list { padding: 3px 4px; }
