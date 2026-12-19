@@ -12,6 +12,20 @@ final class NativeSmokeTests: XCTestCase {
     add(image)
   }
 
+  private func openPageMenu(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
+    let ready = app.buttons["magpie.web.enterFullscreen"].firstMatch
+    let loading = app.descendants(matching: .any)["magpie.web.preparing"].firstMatch
+    XCTAssertTrue(loading.waitForNonExistence(timeout: 20), file: file, line: line)
+    XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 20), file: file, line: line)
+    menu.tap()
+    if !ready.waitForExistence(timeout: 5), !app.buttons["本机 Magpie"].exists, menu.isHittable {
+      capture(app, "Magpie-Menu-Not-Expanded")
+      if !ready.exists, menu.isHittable { menu.tap() }
+    }
+    XCTAssertTrue(ready.waitForExistence(timeout: 12), file: file, line: line)
+  }
+
   private func assertPage(_ title: String, in app: XCUIApplication) {
     let heading = app.staticTexts["magpie.web.pageTitle"].firstMatch
     XCTAssertTrue(heading.waitForExistence(timeout: 15))
@@ -92,7 +106,6 @@ final class NativeSmokeTests: XCTestCase {
     app.launch()
     let web = app.webViews.firstMatch
     let reload = app.buttons["magpie.web.refresh"].firstMatch
-    let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
     XCTAssertTrue(reload.waitForExistence(timeout: 60))
     XCTAssertTrue(web.waitForExistence(timeout: 60))
@@ -100,7 +113,7 @@ final class NativeSmokeTests: XCTestCase {
     assertPage("供应商", in: app)
     XCTAssertFalse(web.staticTexts["没有找到 Agent"].exists)
     XCTAssertFalse(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "安装其他 Agent")).firstMatch.exists)
-    menu.tap()
+    openPageMenu(app)
     XCTAssertTrue(app.buttons["供应商"].firstMatch.waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["智能体"].exists)
     capture(app, "Magpie-Local-Providers-Menu")
@@ -111,13 +124,12 @@ final class NativeSmokeTests: XCTestCase {
 
   private func checkRoutingLinks(in app: XCUIApplication) throws {
     let web = app.webViews.firstMatch
-    let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
     let settings = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR identifier == %@", "设置", "rtToSet")).firstMatch
     XCTAssertTrue(settings.waitForExistence(timeout: 15))
     settings.tap()
     assertPage("网页设置", in: app)
     capture(app, "Magpie-Web-Settings")
-    menu.tap()
+    openPageMenu(app)
     app.buttons["返回上一页"].firstMatch.tap()
     assertPage("路由", in: app)
     let groups = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR identifier == %@", "路由组", "rtToGroups")).firstMatch
@@ -131,7 +143,7 @@ final class NativeSmokeTests: XCTestCase {
     assertPage("路由组", in: app)
     let after: UUID = try loadedDocument("路由组", in: app, replacing: before)
     XCTAssertNotEqual(after, before, "刷新必须更换主文档标识")
-    menu.tap()
+    openPageMenu(app)
     XCTAssertTrue(app.buttons["路由组"].firstMatch.waitForExistence(timeout: 10))
     capture(app, "Magpie-Groups-Menu-After-Reload")
     app.buttons["供应商"].firstMatch.tap()
@@ -243,7 +255,7 @@ final class NativeSmokeTests: XCTestCase {
 
   func testCompactPluginWebTabsAndReturnToProviders() {
     let app = launchProviders("dark")
-    app.buttons["magpie.web.instanceMenu"].firstMatch.tap()
+    openPageMenu(app)
     app.buttons["插件管理与运行"].firstMatch.tap()
     let mode = app.segmentedControls["magpie.plugins.mode"].firstMatch
     XCTAssertTrue(mode.waitForExistence(timeout: 10))
@@ -325,7 +337,7 @@ final class NativeSmokeTests: XCTestCase {
     assertNoPageDrift(web, anchor: provider, in: app)
     capture(app, "Magpie-Providers-Before-50-Switches")
 
-    app.buttons["magpie.web.instanceMenu"].firstMatch.tap()
+    openPageMenu(app)
     app.buttons["插件管理与运行"].firstMatch.tap()
     let pluginWeb: XCUIElement = app.webViews.containing(.switch, identifier: "发现").firstMatch
     let discover: XCUIElement = pluginWeb.switches["发现"].firstMatch
@@ -447,7 +459,7 @@ final class NativeSmokeTests: XCTestCase {
     home.name = "Magpie-Dark-Home"
     home.lifetime = .keepAlways
     add(home)
-    app.buttons["magpie.web.instanceMenu"].firstMatch.tap()
+    openPageMenu(app)
     let usage: XCUIElement = app.buttons["magpie.web.usageSummary"].firstMatch
     if usage.waitForExistence(timeout: 3) { usage.tap() } else { app.buttons["用量速览"].firstMatch.tap() }
     let calls: XCUIElement = app.descendants(matching: .any)["magpie.usage.calls"].firstMatch
@@ -484,7 +496,7 @@ final class NativeSmokeTests: XCTestCase {
     screenshot.name = "Magpie 本地核心、状态卡与原版 Web 界面"
     screenshot.lifetime = .keepAlways
     add(screenshot)
-    app.buttons["magpie.web.instanceMenu"].tap()
+    openPageMenu(app)
     let browser: XCUIElement = app.buttons["magpie.web.browser"].firstMatch
     if browser.waitForExistence(timeout: 2) { browser.tap() } else { app.buttons["内置浏览器"].tap() }
     let address: XCUIElement = app.textFields["magpie.browser.address"]
@@ -587,7 +599,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(instance.wait(for: \.isHittable, toEqual: true, timeout: 90))
     XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
     XCTAssertTrue(web.waitForExistence(timeout: 60))
-    instance.tap()
+    openPageMenu(app)
     let library: XCUIElement = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "magpie.web.library", "资源库")).firstMatch
     XCTAssertTrue(library.waitForExistence(timeout: 10))
     library.tap()
