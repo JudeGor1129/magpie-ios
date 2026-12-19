@@ -242,6 +242,36 @@ struct NativeWebScreen: View {
             .accessibilityIdentifier("magpie.test.importOriginal")
         }
         #endif
+        Section("页面插件") {
+          pageButton(.plugins)
+          Button {
+            session.refreshPluginPages(manual: true)
+          } label: {
+            Label(pageControls.pluginPages.isEmpty ? "检查页面插件" : "刷新页面插件", systemImage: "arrow.triangle.2.circlepath")
+          }
+          .accessibilityIdentifier("magpie.web.refreshPluginPages")
+          .disabled(session.pageURL == nil || session.pageIsLoading)
+          Group {
+            if let current = pageControls.activePlugin {
+              Button { pageControls.perform(.plugins, model: model) } label: {
+                Label("返回插件列表", systemImage: "chevron.backward")
+              }
+              if !session.pageIsRemote && current.key.hasPrefix("plugin-magpie-chatgpt-usage") {
+                Button { session.usageBridge.permissionMenu() } label: {
+                  Label("官网用量权限", systemImage: "hand.raised")
+                }
+              }
+            }
+            ForEach(pageControls.pluginPages) { page in
+              Button {
+                pageControls.openPluginPage(page.key, model: model)
+              } label: {
+                Label(page.title, systemImage: pageControls.activePlugin?.key == page.key ? "checkmark" : page.isGPTFree ? "person.2.crop.square.stack" : "puzzlepiece.extension")
+              }
+              .accessibilityIdentifier("magpie.web.pluginPage.\(page.key)")
+            }
+          }
+        }
         Section("常用") {
           Button {
             withAnimation(navigationAnimation) { immersive = true }
@@ -291,37 +321,8 @@ struct NativeWebScreen: View {
           }
           .accessibilityIdentifier("magpie.web.browser")
         }
-        Section("页面插件") {
-          Button {
-            session.refreshPluginPages(manual: true)
-          } label: {
-            Label(pageControls.pluginPages.isEmpty ? "检查页面插件" : "刷新页面插件", systemImage: "arrow.triangle.2.circlepath")
-          }
-          .accessibilityIdentifier("magpie.web.refreshPluginPages")
-          .disabled(session.pageURL == nil || session.pageIsLoading)
-          Group {
-            if let current = pageControls.activePlugin {
-              Button { pageControls.perform(.plugins, model: model) } label: {
-                Label("返回插件列表", systemImage: "chevron.backward")
-              }
-              if !session.pageIsRemote && current.key.hasPrefix("plugin-magpie-chatgpt-usage") {
-                Button { session.usageBridge.permissionMenu() } label: {
-                  Label("官网用量权限", systemImage: "hand.raised")
-                }
-              }
-            }
-            ForEach(pageControls.pluginPages) { page in
-              Button {
-                pageControls.openPluginPage(page.key, model: model)
-              } label: {
-                Label(page.title, systemImage: pageControls.activePlugin?.key == page.key ? "checkmark" : page.isGPTFree ? "person.2.crop.square.stack" : "puzzlepiece.extension")
-              }
-              .accessibilityIdentifier("magpie.web.pluginPage.\(page.key)")
-            }
-          }
-        }
         Section("页面") {
-          ForEach(NativePageCommand.pages(isRemote: session.pageIsRemote), id: \.self) { page in
+          ForEach(NativePageCommand.pages(isRemote: session.pageIsRemote).filter { $0 != .plugins }, id: \.self) { page in
             pageButton(page)
           }
           pageButton(.settings)

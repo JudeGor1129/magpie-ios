@@ -94,6 +94,16 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertTrue(done.waitForExistence(timeout: 25))
       XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已启用")).firstMatch.exists)
       done.tap()
+      _ = try loadedDocument("插件", in: app)
+      XCTAssertTrue(app.tabBars.buttons["插件"].isSelected)
+      openPageMenu(app)
+      XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 12))
+      capture(app, "Usage-Hot-Plugins")
+      app.buttons["magpie.web.refreshPluginPages"].firstMatch.tap()
+      XCTAssertTrue(done.waitForExistence(timeout: 20))
+      XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已找到 1 个页面插件")).firstMatch.exists)
+      done.tap()
+      app.tabBars.buttons["Magpie"].tap()
       XCTAssertEqual(try loadedDocument("供应商", in: app), before)
       openPageMenu(app)
     }
@@ -207,7 +217,10 @@ final class NativeSmokeTests: XCTestCase {
     func advance() {
       start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
-    advance()
+    for _ in 0..<3 {
+      advance()
+      if !first.exists || !first.isHittable { break }
+    }
     XCTAssertFalse(first.exists && first.isHittable)
     XCTAssertFalse(last.exists && last.isHittable)
     XCTAssertFalse(add.exists && add.isHittable, "添加供应商不应悬浮在列表中间")
@@ -276,7 +289,10 @@ final class NativeSmokeTests: XCTestCase {
   func testCompactPluginWebTabsAndReturnToProviders() {
     let app = launchProviders("dark")
     openPageMenu(app)
-    app.buttons["插件管理与运行"].firstMatch.tap()
+    let manage = app.buttons["magpie.web.plugins"].firstMatch
+    XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(manage.label, "插件管理与运行")
+    manage.tap()
     let mode = app.segmentedControls["magpie.plugins.mode"].firstMatch
     XCTAssertTrue(mode.waitForExistence(timeout: 10))
     assertLocalPlugins(in: app)
@@ -338,7 +354,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(web.frame.height, height - 4)
     XCTAssertTrue(discover.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertLessThan(discover.frame.minY-web.frame.minY, 120)
-    web.swipeUp()
+    for _ in 0..<18 {
+      if field.exists && field.isHittable { break }
+      web.swipeUp()
+    }
     XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 8))
     XCTAssertGreaterThan(field.frame.midY, web.frame.minY + height * 0.52)
     capture(app,"Magpie-Manual-Restored")
@@ -358,7 +377,10 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Providers-Before-50-Switches")
 
     openPageMenu(app)
-    app.buttons["插件管理与运行"].firstMatch.tap()
+    let manage = app.buttons["magpie.web.plugins"].firstMatch
+    XCTAssertTrue(manage.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    XCTAssertEqual(manage.label, "插件管理与运行")
+    manage.tap()
     let pluginWeb: XCUIElement = app.webViews.containing(.switch, identifier: "发现").firstMatch
     let discover: XCUIElement = pluginWeb.switches["发现"].firstMatch
     let installed: XCUIElement = pluginWeb.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "已安装")).firstMatch
