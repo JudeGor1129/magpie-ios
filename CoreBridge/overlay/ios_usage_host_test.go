@@ -16,7 +16,10 @@ func TestIOSWebsiteUsageOriginalZIP(t *testing.T) {
 	prepareIOSPluginImportTest(t)
 	t.Setenv("MAGPIE_IOS_GATEWAY", "1")
 	raw, err := os.ReadFile("testdata/ChatGPT-Usage-1.1.0.zip")
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != "23dac0bdca240fe4b52f76203bf8ba4593764413e5a931df1d7befb487194faa" {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "23dac0bdca240fe4b52f76203bf8ba4526d46ae8f75d412c15ec249b6c65a059" {
 		t.Fatal("wrong ZIP")
 	}
 	result, err := importIOSPluginBundle(raw)
