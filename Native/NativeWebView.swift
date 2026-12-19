@@ -236,6 +236,12 @@ struct NativeWebScreen: View {
             }
           }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if model.isUITest && ProcessInfo.processInfo.environment["MAGPIE_UI_HOT_IMPORT"] == "1" && model.pluginImportRevision == 0 && !session.pageIsRemote {
+          Button("导入回归原包") { model.importTestPage() }
+            .accessibilityIdentifier("magpie.test.importOriginal")
+        }
+        #endif
         Section("常用") {
           Button {
             withAnimation(navigationAnimation) { immersive = true }
@@ -285,8 +291,15 @@ struct NativeWebScreen: View {
           }
           .accessibilityIdentifier("magpie.web.browser")
         }
-        if !pageControls.pluginPages.isEmpty {
-          Section("插件页面") {
+        Section("页面插件") {
+          Button {
+            session.refreshPluginPages(manual: true)
+          } label: {
+            Label(pageControls.pluginPages.isEmpty ? "检查页面插件" : "刷新页面插件", systemImage: "arrow.triangle.2.circlepath")
+          }
+          .accessibilityIdentifier("magpie.web.refreshPluginPages")
+          .disabled(session.pageURL == nil || session.pageIsLoading)
+          Group {
             if let current = pageControls.activePlugin {
               Button { pageControls.perform(.plugins, model: model) } label: {
                 Label("返回插件列表", systemImage: "chevron.backward")
@@ -502,7 +515,12 @@ struct NativeMagpieWebView: UIViewRepresentable {
       if message.name == NativePageControls.channel {
         pageControls?.display(raw, in: model)
       } else if message.name == NativePageControls.pluginPagesChannel {
-        pageControls?.updatePluginPages(raw)
+        if raw == "catalog-changed" {
+          let sibling = session === model.plugins ? model.home : model.plugins
+          if sibling.pageDataStoreIdentifier == instance { sibling.refreshPluginPages() }
+        } else {
+          pageControls?.updatePluginPages(raw)
+        }
       } else if message.name == NativePageTheme.channel, let theme = NativePageTheme(rawValue: raw) {
         session.applyPageTheme(theme)
       }

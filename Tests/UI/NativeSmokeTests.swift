@@ -65,22 +65,41 @@ final class NativeSmokeTests: XCTestCase {
   }
 
   func testWebsiteUsageOriginalPageAndConsent() throws {
+    try checkWebsiteUsage(hot: false)
+  }
+
+  func testInstallPageAfterHomeLoadedKeepsCurrentDocument() throws {
+    try checkWebsiteUsage(hot: true)
+  }
+
+  private func checkWebsiteUsage(hot: Bool) throws {
     let resource = try XCTUnwrap(Bundle(for: NativeSmokeTests.self).url(forResource: "ChatGPT-Usage-1.1.0", withExtension: "zip"))
     let app = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
+    if hot { app.launchEnvironment["MAGPIE_UI_HOT_IMPORT"] = "1" }
     app.launchEnvironment["MAGPIE_UI_ORIGINAL_PAGE"] = try Data(contentsOf: resource).base64EncodedString()
     app.launch()
     let reload = app.buttons["magpie.web.refresh"].firstMatch
     XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
     assertPage("供应商", in: app)
-    let menu = app.buttons["magpie.web.instanceMenu"].firstMatch
-    menu.tap()
+    let before = try loadedDocument("供应商", in: app)
     let item = app.buttons["magpie.web.pluginPage.plugin-magpie-chatgpt-usage"].firstMatch
-    if !item.waitForExistence(timeout: 6) {
-      capture(app, "Usage-Plugin-Menu")
-      if !app.buttons["供应商"].exists { menu.tap() }
+    openPageMenu(app)
+    if hot {
+      XCTAssertTrue(app.buttons["magpie.web.refreshPluginPages"].firstMatch.waitForExistence(timeout: 10))
+      XCTAssertFalse(item.exists)
+      capture(app, "Usage-Hot-Before")
+      app.buttons["magpie.test.importOriginal"].firstMatch.tap()
+      let done = app.alerts.buttons["知道了"].firstMatch
+      XCTAssertTrue(done.waitForExistence(timeout: 25))
+      XCTAssertTrue(app.alerts.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "已启用")).firstMatch.exists)
+      done.tap()
+      XCTAssertEqual(try loadedDocument("供应商", in: app), before)
+      openPageMenu(app)
     }
-    XCTAssertTrue(item.waitForExistence(timeout: 12))
+    if !item.waitForExistence(timeout: 10) { capture(app,"Usage-Plugin-Missing") }
+    XCTAssertTrue(item.exists)
+    if hot { capture(app, "Usage-Hot-After") }
     item.tap()
     let grant = app.alerts.buttons["本次允许"].firstMatch
     if !grant.waitForExistence(timeout: 20) { capture(app, "Usage-Missing-Consent") }
@@ -91,8 +110,9 @@ final class NativeSmokeTests: XCTestCase {
     let empty = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "使用 ChatGPT 或 ChatGPT API 登录后刷新")).firstMatch
     if !empty.waitForExistence(timeout: 22) { capture(app, "Usage-Original-Error") }
     XCTAssertTrue(empty.exists)
-    capture(app, "Usage-Original-Empty")
-    menu.tap()
+    capture(app, hot ? "Usage-Hot-Empty" : "Usage-Original-Empty")
+    XCTAssertEqual(try loadedDocument("ChatGPT 用量", in: app), before)
+    openPageMenu(app)
     let returnButton = app.buttons["返回插件列表"].firstMatch
     XCTAssertTrue(returnButton.waitForExistence(timeout: 12))
     returnButton.tap()

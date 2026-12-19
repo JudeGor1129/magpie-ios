@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-base: str = 'c35359b98c8c213b273fef98beaed3436692d1a6'
+base: str = '5f2bc9f11be8e67866c1a7110d36a103fde41c83'
 root: Path = Path.cwd()
 device: str = sys.argv[1]
 output: Path = root / 'build/full/tests/page-timing.json'
@@ -58,7 +58,7 @@ def sample(rev: str, independent: bool) -> dict[str, Any]:
     stats['rss_samples'] = len(rss)
     return stats
 
-for label, revision, modern in [('before', base, False), ('after', 'HEAD', True)]:
+for label, revision, modern in [('before', base, True), ('after', 'HEAD', True)]:
   result[label] = sample(revision, modern)
   output.write_text(json.dumps(result, indent=2))
   print(label, result[label], flush=True)

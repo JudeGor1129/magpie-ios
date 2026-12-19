@@ -32,7 +32,6 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"github.com/evanw/esbuild/pkg/api"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/middleware"
 	"github.com/yetone/magpie/internal/plugin"
@@ -638,72 +637,7 @@ func buildIOSPluginBundle(staging string, bundle iosPluginBundle) error {
 	if _, only := plugin.IOSMiddlewareEntry(bundle.manifest, bundle.files); only {
 		return middleware.ValidateMobile(filepath.Join(staging, filepath.FromSlash(bundle.entry)))
 	}
-	stagingRoot, err := filepath.Abs(staging)
-	if err != nil {
-		return err
-	}
-	stagingRoot, err = filepath.EvalSymlinks(stagingRoot)
-	if err != nil {
-		return fmt.Errorf("无法规范化插件临时目录：%w", err)
-	}
-	localFiles := api.Plugin{Name: "ios-package-files", Setup: func(build api.PluginBuild) {
-		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-			modulePath := args.Path
-			if !filepath.IsAbs(modulePath) {
-				modulePath = filepath.Join(stagingRoot, modulePath)
-			}
-			modulePath, err := filepath.Abs(modulePath)
-			if err != nil {
-				return api.OnLoadResult{}, errors.New("插件模块路径无效")
-			}
-			modulePath, err = filepath.EvalSymlinks(modulePath)
-			if err != nil {
-				return api.OnLoadResult{}, errors.New("插件模块路径无法规范化")
-			}
-			relative, err := filepath.Rel(stagingRoot, modulePath)
-			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-				return api.OnLoadResult{}, errors.New("插件解析路径越出包目录")
-			}
-			relative = filepath.ToSlash(filepath.Clean(relative))
-			contents, ok := bundle.files[relative]
-			if !ok {
-				return api.OnLoadResult{}, errors.New("插件解析到归档外文件")
-			}
-			source := string(contents)
-			loader := api.LoaderJS
-			switch strings.ToLower(filepath.Ext(relative)) {
-			case ".ts":
-				loader = api.LoaderTS
-			case ".tsx":
-				loader = api.LoaderTSX
-			case ".jsx":
-				loader = api.LoaderJSX
-			case ".json":
-				loader = api.LoaderJSON
-			case ".css":
-				loader = api.LoaderCSS
-			}
-			source, err = plugin.IOSModuleSource(source, relative, loader)
-			if err != nil {
-				return api.OnLoadResult{}, err
-			}
-			return api.OnLoadResult{Contents: &source, Loader: loader, ResolveDir: filepath.Dir(modulePath)}, nil
-		})
-	}}
-	result := api.Build(api.BuildOptions{
-		AbsWorkingDir: staging,
-		EntryPoints:   []string{filepath.FromSlash(bundle.entry)},
-		Outfile:       filepath.Join(staging, outputName),
-		TsconfigRaw:   "{}",
-		MainFields:    []string{"module", "main"},
-		Plugins:       []api.Plugin{localFiles},
-		Bundle:        true,
-		Write:         false,
-		Format:        api.FormatCommonJS,
-		Platform:      api.PlatformNeutral,
-		Target:        api.ES2020,
-		External:      plugin.IOSPluginModules(false),
-	})
+	result := plugin.IOSCompilePackage(staging, bundle.entry, outputName, bundle.files, false)
 	if len(result.Errors) != 0 {
 		return fmt.Errorf("无法打包插件依赖：%s", strings.TrimSpace(result.Errors[0].Text))
 	}

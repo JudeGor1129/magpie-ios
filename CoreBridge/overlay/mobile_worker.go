@@ -194,8 +194,7 @@ func (vm *mobileVM) workerSource(name string) (string, error) {
 			if args.Kind == api.ResolveEntryPoint {
 				return api.OnResolveResult{Path: name, Namespace: "ios-worker"}, nil
 			}
-			switch strings.TrimPrefix(args.Path, "node:") {
-			case "http", "path", "path/posix", "url", "buffer", "os", "fs", "fs/promises", "crypto", "zlib", "bun":
+			if iosWorkerBuiltin(args.Path) {
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
 			path, err := vm.workerImport(args.Importer, args.Path)

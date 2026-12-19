@@ -343,9 +343,8 @@ const http = Object.freeze({
   STATUS_CODES:Object.freeze({100:'Continue',101:'Switching Protocols',200:'OK',201:'Created',202:'Accepted',204:'No Content',206:'Partial Content',301:'Moved Permanently',302:'Found',303:'See Other',304:'Not Modified',307:'Temporary Redirect',308:'Permanent Redirect',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',408:'Request Timeout',409:'Conflict',410:'Gone',413:'Payload Too Large',415:'Unsupported Media Type',418:"I'm a Teapot",422:'Unprocessable Entity',429:'Too Many Requests',500:'Internal Server Error',501:'Not Implemented',502:'Bad Gateway',503:'Service Unavailable',504:'Gateway Timeout'}),
   createServer(handler) {
     let id = '', port = 0, closed = false
-    const server = {
-      ...workerEvents(),
-      get listening(){return !!id && !closed},
+    class Server extends mobileEvents {
+      get listening(){return !!id && !closed}
       listen(...args) {
         if (id || closed) throw new Error('Server already used')
         const config = args[0] && typeof args[0] === 'object' ? args[0] : null
@@ -368,17 +367,18 @@ const http = Object.freeze({
         if (callback) callback.call(this)
         Promise.resolve().then(()=>{if (this.listening) this.emit('listening')})
         return this
-      },
-      address() { return this.listening ? {address:'127.0.0.1',family:'IPv4',port} : null },
+      }
+      address() { return this.listening ? {address:'127.0.0.1',family:'IPv4',port} : null }
       close(callback) {
         if (!closed && id) mobileIO('httpClose',id)
         closed = true
         if (id) mobileHttpServers.delete(id)
         if (callback) callback()
         return this
-      },
+      }
       closeAllConnections() { return this.close() }
     }
+    const server = new Server()
     return server
   }
 })
@@ -386,25 +386,114 @@ const workerArgs = mobileIO('workerArgv')
 const workerStream = stream => Object.freeze({write(value) {return mobileIO('workerWrite',stream,String(value))}})
 const workerLog = stream => (...values) => workerStream(stream).write(values.map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' ')+'\n')
 const console = workerArgs ? Object.freeze({log:workerLog('stdout'),info:workerLog('stdout'),debug:workerLog('stdout'),warn:workerLog('stderr'),error:workerLog('stderr')}) : Object.freeze({log(){}, warn(){}, info(){}, error(){}, debug(){}})
-const workerEvents = () => {
-  const events = new Map()
-  return {
-    on(key,fn) {events.set(key,[...(events.get(key)||[]),fn]);return this},
-    once(key,fn) {
-      const once = (...args)=>{this.off(key,once);fn(...args)}
-      once.listener=fn
-      return this.on(key,once)
-    },
-    off(key,fn) {events.set(key,(events.get(key)||[]).filter(f=>f!==fn && f.listener!==fn));return this},
-    removeListener(key,fn){return this.off(key,fn)},
-    emit(key,...args) {
-      const handlers=events.get(key)||[]
-      if (!handlers.length && key==='error') throw args[0]
-      for (const fn of handlers) fn.apply(this,args)
-      return handlers.length>0
-    }
+const mobileEvents = (() => {
+  const events = Symbol('events')
+  function EventEmitter() { this[events] = new Map() }
+  function check(fn) {
+    if (typeof fn !== 'function') throw new TypeError('Expected an event listener')
   }
-}
+  function add(target, key, fn, front, single) {
+    check(fn)
+    const map = target[events]
+    if (map.has('newListener')) target.emit('newListener', key, fn)
+    let listener = fn
+    if (single) {
+      let fired = false
+      listener = (...args) => {
+        if (fired) return
+        fired = true
+        target.removeListener(key, listener)
+        return fn.apply(target, args)
+      }
+      listener.listener = fn
+    }
+    const list = map.get(key) || []
+    if (front) list.unshift(listener)
+    else list.push(listener)
+    map.set(key, list)
+    return target
+  }
+  const proto = EventEmitter.prototype
+  Object.assign(proto, {
+    on(key, fn) { return add(this, key, fn, false, false) },
+    once(key, fn) { return add(this, key, fn, false, true) },
+    prependListener(key, fn) { return add(this, key, fn, true, false) },
+    prependOnceListener(key, fn) { return add(this, key, fn, true, true) },
+    removeListener(key, fn) {
+      check(fn)
+      const map = this[events], list = map.get(key)
+      if (!list) return this
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i]
+        if (item !== fn && item.listener !== fn) continue
+        list.splice(i, 1)
+        if (!list.length) map.delete(key)
+        if (map.has('removeListener')) this.emit('removeListener', key, item.listener || item)
+        break
+      }
+      return this
+    },
+    removeAllListeners(key) {
+      const map = this[events]
+      if (!map.has('removeListener')) {
+        if (arguments.length) map.delete(key)
+        else map.clear()
+      } else if (arguments.length) {
+        for (const item of this.rawListeners(key).reverse()) this.removeListener(key, item)
+      } else {
+        for (const name of this.eventNames()) if (name !== 'removeListener') this.removeAllListeners(name)
+        this.removeAllListeners('removeListener')
+        map.clear()
+      }
+      return this
+    },
+    eventNames() { return Array.from(this[events].keys()) },
+    rawListeners(key) { return this[events].get(key)?.slice() || [] },
+    listeners(key) { return this.rawListeners(key).map(item => item.listener || item) },
+    listenerCount(key, fn) {
+      const list = this[events].get(key) || []
+      return fn === undefined ? list.length : list.filter(item => item === fn || item.listener === fn).length
+    },
+    emit(key, ...args) {
+      const list = this[events].get(key)
+      if (!list) {
+        if (key !== 'error') return false
+        if (args[0] instanceof Error) throw args[0]
+        throw Object.assign(new Error('Unhandled error event'), {code:'ERR_UNHANDLED_ERROR', context:args[0]})
+      }
+      for (const fn of list.slice()) fn.apply(this, args)
+      return true
+    }
+  })
+  proto.addListener = proto.on
+  proto.off = proto.removeListener
+  function once(target, key, {signal} = {}) {
+    return new Promise((resolve, reject) => {
+      const emitter = typeof target?.once === 'function' && typeof target?.removeListener === 'function'
+      const eventTarget = value => typeof value?.addEventListener === 'function' && typeof value?.removeEventListener === 'function'
+      if (!emitter && !eventTarget(target)) throw new TypeError('Expected EventEmitter or EventTarget')
+      if (signal !== undefined && (!eventTarget(signal) || typeof signal.aborted !== 'boolean')) throw new TypeError('Invalid abort signal')
+      const cleanup = () => {
+        if (emitter) {
+          target.removeListener(key, done)
+          if (key !== 'error') target.removeListener('error', fail)
+        } else target.removeEventListener(key, done)
+        signal?.removeEventListener('abort', abort)
+      }
+      const done = (...args) => { cleanup(); resolve(args) }
+      const fail = error => { cleanup(); reject(error) }
+      const abort = () => fail(Object.assign(new Error('The operation was aborted'), {name:'AbortError', code:'ABORT_ERR', cause:signal.reason}))
+      if (signal?.aborted) return abort()
+      if (emitter) {
+        target.once(key, done)
+        if (key !== 'error') target.once('error', fail)
+      } else target.addEventListener(key, done, {once:true})
+      signal?.addEventListener('abort', abort, {once:true})
+      if (signal?.aborted) abort()
+    })
+  }
+  return Object.freeze(Object.assign(EventEmitter, {EventEmitter, once, listenerCount:(target, key) => target.listenerCount(key)}))
+})()
 const mobileChildProcess = (()=>{
   function start(mode,command,args,opts={}) {
     if (!['node','nodejs','bun'].includes(command) || !Array.isArray(args) || !args.length || args.some(arg=>typeof arg!=='string') || args[0].startsWith('-') || opts.shell || opts.detached || opts.env || opts.input || (opts.cwd && opts.cwd!=='/package')) {
@@ -413,8 +502,8 @@ const mobileChildProcess = (()=>{
     return JSON.parse(mobileIO('workerStart',mode,JSON.stringify(args)))
   }
   function child(result) {
-    const channel=()=>Object.assign(workerEvents(),{setEncoding(value){if(value!=='utf8')throw new Error('UTF-8 only');this.text=true;return this}})
-    const instance=Object.assign(workerEvents(),{
+    const channel=()=>Object.assign(new mobileEvents(),{setEncoding(value){if(value!=='utf8')throw new Error('UTF-8 only');this.text=true;return this}})
+    const instance=Object.assign(new mobileEvents(),{
       stdout:channel(),stderr:channel(),exitCode:null,killed:false,
       kill(signal='SIGTERM') {
         if (this.killed || !result.handle || !['SIGTERM','SIGKILL'].includes(signal)) return false
@@ -450,7 +539,7 @@ const mobileChildProcess = (()=>{
       try {result=start('run',command,args,opts)} catch(error){
         if(typeof callback!=='function') throw error
         Promise.resolve().then(()=>callback(error,'',''))
-        return workerEvents()
+        return new mobileEvents()
       }
       const handle=child(result)
       if(typeof callback==='function') Promise.resolve().then(()=>callback(null,result.stdout,result.stderr))
@@ -696,6 +785,145 @@ const mobileNet = (() => {
   })
 })()
 
+const mobileQuerystring = (() => {
+  function unescape(value) {
+    const text = String(value)
+    try { return decodeURIComponent(text) } catch {}
+    const byte = i => {
+      if (text[i] !== '%') return -1
+      const hex = text.slice(i + 1, i + 3)
+      return /^[\da-f]{2}$/i.test(hex) ? parseInt(hex, 16) : -1
+    }
+    const parts = []
+    let start = 0, i = 0
+    while (i < text.length) {
+      const first = byte(i)
+      if (first < 0) { i++; continue }
+      if (i > start) parts.push(text.slice(start, i))
+      i += 3
+      let remaining = first < 0x80 ? 0 : first < 0xc2 || first > 0xf4 ? -1 : first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3
+      let point = first & (0x7f >> (remaining > 0 ? remaining + 1 : 0))
+      let min = first === 0xe0 ? 0xa0 : first === 0xf0 ? 0x90 : 0x80
+      let max = first === 0xed ? 0x9f : first === 0xf4 ? 0x8f : 0xbf
+      while (remaining > 0) {
+        const next = byte(i)
+        if (next < min || next > max) break
+        point = (point << 6) | (next & 63)
+        min = 0x80
+        max = 0xbf
+        remaining--
+        i += 3
+      }
+      parts.push(remaining === 0 ? String.fromCodePoint(point) : '\ufffd')
+      start = i
+    }
+    return parts.join('') + text.slice(start)
+  }
+  function parse(text, sep, eq, options) {
+    const out = Object.create(null)
+    if (typeof text !== 'string' || !text) return out
+    sep = String(sep || '&') || '&'
+    eq = String(eq || '=') || '='
+    const limit = typeof options?.maxKeys === 'number' ? options.maxKeys : 1000
+    const decode = typeof options?.decodeURIComponent === 'function' ? options.decodeURIComponent : unescape
+    function read(value) {
+      value = value.replace(/\+/g, decode === unescape ? ' ' : '%20')
+      try { return decode(value) } catch { return unescape(value) }
+    }
+    let start = 0, count = 0
+    while (start < text.length && (!(limit > 0) || count < limit)) {
+      const end = text.indexOf(sep, start)
+      const pair = end < 0 ? text.slice(start) : text.slice(start, end)
+      if (pair) {
+        const split = pair.indexOf(eq)
+        const key = read(split < 0 ? pair : pair.slice(0, split))
+        const value = read(split < 0 ? '' : pair.slice(split + eq.length))
+        if (out[key] === undefined) out[key] = value
+        else if (Array.isArray(out[key])) out[key].push(value)
+        else out[key] = [out[key], value]
+      }
+      count++
+      if (end < 0) break
+      start = end + sep.length
+    }
+    return out
+  }
+  function stringify(obj, sep, eq, options) {
+    if (!obj || typeof obj !== 'object') return ''
+    const encode = typeof options?.encodeURIComponent === 'function' ? options.encodeURIComponent : encodeURIComponent
+    const pairs = []
+    for (const key of Object.keys(obj)) {
+      const value = obj[key], prefix = encode(key) + (eq || '=')
+      for (const item of Array.isArray(value) ? value : [value]) {
+        const scalar = typeof item === 'string' || typeof item === 'boolean' || typeof item === 'bigint' || Number.isFinite(item)
+        pairs.push(prefix + encode(scalar ? String(item) : ''))
+      }
+    }
+    return pairs.join(sep || '&')
+  }
+  return Object.freeze({parse, decode:parse, stringify, encode:stringify, escape:encodeURIComponent, unescape})
+})()
+
+function mobileDeepStrictEqual(actual, expected) {
+  const left = new Map(), right = new Map()
+  const keys = obj => Object.keys(obj).concat(Object.getOwnPropertySymbols(obj).filter(key => Object.prototype.propertyIsEnumerable.call(obj, key)))
+  function collection(a, b) {
+    if (a.size !== b.size) return false
+    const map = a instanceof Map, used = new Set()
+    for (const key of a.keys()) {
+      if (!key || typeof key !== 'object') {
+        if (!b.has(key) || (map && !same(a.get(key), b.get(key)))) return false
+        continue
+      }
+      let found = false
+      for (const other of b.keys()) {
+        if (used.has(other) || !same(key, other) || (map && !same(a.get(key), b.get(other)))) continue
+        used.add(other)
+        found = true
+        break
+      }
+      if (!found) return false
+    }
+    return true
+  }
+  function same(a, b) {
+    if (Object.is(a, b)) return true
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
+    if (left.has(a) || right.has(b)) return left.get(a) === b && right.get(b) === a
+    if (left.size >= 128) throw new RangeError('Comparison nesting limit exceeded')
+    const tag = Object.prototype.toString.call(a)
+    if (tag !== Object.prototype.toString.call(b)) return false
+    left.set(a, b)
+    right.set(b, a)
+    try {
+      if (Array.isArray(a)) {
+        if (a.length !== b.length) return false
+      } else if (a instanceof Map || a instanceof Set) {
+        if (!collection(a, b)) return false
+      } else if (a instanceof RegExp) {
+        if (a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex) return false
+      } else if (a instanceof Date) {
+        if (!Object.is(a.getTime(), b.getTime())) return false
+      } else if (a instanceof Error) {
+        if (a.name !== b.name || a.message !== b.message || !same(a.cause, b.cause)) return false
+      } else if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer) {
+        if (a.byteLength !== b.byteLength) return false
+        const bytes = value => ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value)
+        const x = bytes(a), y = bytes(b)
+        for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
+      } else if (a instanceof Number || a instanceof String || a instanceof Boolean) {
+        if (!Object.is(a.valueOf(), b.valueOf())) return false
+      } else if (tag !== '[object Object]') return false
+      const own = keys(a)
+      return own.length === keys(b).length && own.every(key => Object.prototype.propertyIsEnumerable.call(b, key) && same(a[key], b[key]))
+    } finally {
+      left.delete(a)
+      right.delete(b)
+    }
+  }
+  return same(actual, expected)
+}
+
 const mobileUtil = (() => {
   function promisify(fn) {
     if (typeof fn !== 'function') throw new TypeError('Expected a callback function')
@@ -773,21 +1001,103 @@ const mobileUtil = (() => {
     })
     return [first, ...args.slice(i).map(text)].join(' ')
   }
-  return Object.freeze({promisify, inherits, types, format, inspect, isBuffer:Buffer.isBuffer,
+  return Object.freeze({promisify, inherits, types, format, inspect, isBuffer:Buffer.isBuffer, isDeepStrictEqual:mobileDeepStrictEqual,
     TextEncoder:globalThis.TextEncoder, TextDecoder:globalThis.TextDecoder})
+})()
+
+const mobileStrictAssert = (() => {
+  class AssertionError extends Error {
+    constructor({actual, expected, operator, message}) {
+      super(message == null ? 'Assertion failed: ' + operator : String(message))
+      this.name = 'AssertionError'
+      this.code = 'ERR_ASSERTION'
+      this.generatedMessage = message == null
+      this.actual = actual
+      this.expected = expected
+      this.operator = operator
+    }
+  }
+  function failure(operator, actual, expected, message) {
+    if (message instanceof Error) throw message
+    throw new AssertionError({actual, expected, operator, message})
+  }
+  function ok(value, message) {
+    if (!value) failure('==', value, true, message)
+  }
+  function compare(operator, equal, positive) {
+    return function(actual, expected, message) {
+      if (arguments.length < 2) throw new TypeError('Expected two values')
+      if (equal(actual, expected) !== positive) failure(operator, actual, expected, message)
+    }
+  }
+  const strictEqual = compare('strictEqual', Object.is, true)
+  const notStrictEqual = compare('notStrictEqual', Object.is, false)
+  const deepStrictEqual = compare('deepStrictEqual', mobileDeepStrictEqual, true)
+  const notDeepStrictEqual = compare('notDeepStrictEqual', mobileDeepStrictEqual, false)
+  function matches(error, expected) {
+    if (expected instanceof RegExp) return expected.test(String(error))
+    if (typeof expected === 'function') {
+      if (expected.prototype && error instanceof expected) return true
+      return expected !== Error && !(expected.prototype instanceof Error) && expected(error) === true
+    }
+    if (expected && typeof expected === 'object') {
+      const keys = Object.keys(expected)
+      if (expected instanceof Error) keys.push('name', 'message')
+      if (!keys.length) throw new TypeError('Expected a non-empty error pattern')
+      return error != null && keys.every(key => key in Object(error) && (expected[key] instanceof RegExp ? expected[key].test(error[key]) : mobileDeepStrictEqual(error[key], expected[key])))
+    }
+    throw new TypeError('Invalid expected error')
+  }
+  const missing = Symbol('no error')
+  function check(operator, error, expected, message) {
+    if (typeof expected === 'string') {
+      message = expected
+      expected = undefined
+    }
+    if (error === missing) failure(operator, undefined, expected, message)
+    if (expected !== undefined && !matches(error, expected)) {
+      if (typeof expected === 'function') throw error
+      failure(operator, error, expected, message)
+    }
+  }
+  function throws(fn, expected, message) {
+    if (typeof fn !== 'function') throw new TypeError('Expected a function')
+    let error = missing
+    try { fn() } catch (e) { error = e }
+    check('throws', error, expected, message)
+  }
+  async function rejects(value, expected, message) {
+    const promise = typeof value === 'function' ? value() : value
+    if (typeof promise?.then !== 'function') throw new TypeError('Expected a promise')
+    let error = missing
+    try { await promise } catch (e) { error = e }
+    check('rejects', error, expected, message)
+  }
+  function match(actual, expected, message) {
+    if (!(expected instanceof RegExp)) throw new TypeError('Expected a regular expression')
+    if (typeof actual !== 'string' || !expected.test(actual)) failure('match', actual, expected, message)
+  }
+  return Object.freeze(Object.assign(ok, {
+    ok, strict:ok, AssertionError, fail:message => failure('fail', undefined, undefined, message),
+    strictEqual, equal:strictEqual, notStrictEqual, notEqual:notStrictEqual,
+    deepStrictEqual, deepEqual:deepStrictEqual, notDeepStrictEqual, notDeepEqual:notDeepStrictEqual,
+    throws, rejects, match
+  }))
 })()
 
 const require = (() => {
   const builtins = Object.assign(Object.create(null), {
     crypto, http, fs:mobileFS, 'fs/promises':mobileFSPromises, os:mobileSystem,
     path:mobilePath, 'path/posix':mobilePath, url:mobileURLModule, buffer:Object.freeze({Buffer}),
-    zlib:mobileZlib, module:{}, net:mobileNet, util:mobileUtil
+    zlib:mobileZlib, module:{}, net:mobileNet, util:mobileUtil, 'util/types':mobileUtil.types,
+    events:mobileEvents, querystring:mobileQuerystring, 'assert/strict':mobileStrictAssert
   })
   if (!workerArgs) builtins.child_process = mobileChildProcess
-  const core = name => name.startsWith('node:') ? name.slice(5) : name
-  const isBuiltin = name => typeof name === 'string' && !!builtins[core(name)]
+  const lookup = name => typeof name === 'string' ? builtins[name.startsWith('node:') ? name.slice(5) : name] : undefined
+  const isBuiltin = name => lookup(name) !== undefined
   const load = name => {
-    if (isBuiltin(name)) return builtins[core(name)]
+    const builtin = lookup(name)
+    if (builtin !== undefined) return builtin
     if (name === 'bun') return Bun
     if (!workerArgs && name === '@opencode-ai/plugin') return {tool}
     if (!workerArgs && name === '@opencode-ai/plugin/bun/node:crypto') return crypto

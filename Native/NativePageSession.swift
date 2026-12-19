@@ -74,6 +74,8 @@ final class NativePageSession: ObservableObject {
   var hasPageFailure: Bool { recovery.failure != nil && !pageIsLoading }
   private var recoveryAllowed: Bool { canPresent && host?.sceneIsActive == true && !evicted }
   private var pendingRefresh: Bool = false
+  private var catalogDirty = false
+  private var catalogRevision = 0
   private var visible: Bool = false
   private var announced: Bool?
   private var preloader: Task<Void, Never>?
@@ -103,6 +105,8 @@ final class NativePageSession: ObservableObject {
       discard()
       applyPageTheme(.system)
       pendingRefresh = false
+      catalogDirty = false
+      catalogRevision += 1
     }
     pauseRecovery()
     recovery = NativePageRecovery()
@@ -331,7 +335,45 @@ final class NativePageSession: ObservableObject {
     synchronize(resuming: resumed)
   }
 
+  func refreshPluginPages(manual: Bool = false) {
+    catalogDirty = true
+    guard canPresent, let web = retained, let documentID, !pageIsLoading, !web.isLoading,
+          let page = web.url, let target = pageURL, page.scheme == target.scheme, page.host == target.host, page.port == target.port else {
+      if manual { host?.setNotice("页面仍在加载，请稍后重试。") }
+      return
+    }
+    catalogRevision += 1
+    let revision = catalogRevision
+    catalogDirty = false
+    web.callAsyncJavaScript(Self.catalogScript, arguments: [:], in: nil, in: .page) { [weak self, weak web] result in
+      guard let self, let web, self.retained === web, self.documentID == documentID, self.catalogRevision == revision else { return }
+      guard case .success(let result) = result, let count = result as? Int, count >= 0 else {
+        self.catalogDirty = true
+        if self.canPresent && manual { self.host?.setNotice("页面插件目录未能读取，请重试。已保留现有入口。") }
+        return
+      }
+      if self.canPresent && manual {
+        self.host?.setNotice(count > 0 ? "已找到 \(count) 个页面插件，请从左上角菜单打开。" : "当前实例没有启用的页面插件。请在插件列表中检查安装和启用状态。")
+      }
+    }
+  }
+
+  static let catalogScript = """
+  const load = window.loadPluginPages
+  if (typeof load !== 'function') return -1
+  let timer
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(false), 12000) })
+    if (await Promise.race([load(), timeout]) === false) return -1
+    const nav = document.querySelector('#nav')
+    if (!nav) return -1
+    window.dispatchEvent(new Event('magpie-plugin-index'))
+    return nav.querySelectorAll('button[data-plugin-page]').length
+  } finally { clearTimeout(timer) }
+  """
+
   func refreshData() {
+    catalogDirty = true
     pendingRefresh = true
     synchronize()
   }
@@ -362,6 +404,7 @@ final class NativePageSession: ObservableObject {
         }
       }
     }
+    if show, catalogDirty, !web.isLoading { refreshPluginPages() }
     if show, pendingRefresh, !web.isLoading, let host {
       pendingRefresh = false
       controls.perform(.refresh, model: host)

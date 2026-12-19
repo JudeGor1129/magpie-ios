@@ -70,7 +70,9 @@ jobs:
       - name: Compare original and mobile library algorithms
         id: benchmark
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: python3 ci/full/bench-mobile.py
+        run: |
+          python3 ci/full/bench-mobile.py
+          python3 ci/full/bench-catalog.py
       - name: Report production and whole repository source size
         id: size
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
@@ -93,6 +95,7 @@ jobs:
             build/full/tests/page-timing.json
             build/full/tests/plugin-summary.json
             build/full/tests/legacy.json
+            build/full/tests/bench-catalog.json
             build/full/tests/bench-mobile.json
             build/full/tests/bench-mobile.log
             build/full/tests/code-size.json

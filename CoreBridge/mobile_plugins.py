@@ -24,25 +24,15 @@ def apply(root: Path) -> None:
     file.write('require github.com/andybalholm/brotli v1.1.1\n')
   with (root / 'go.sum').open('a') as file:
     file.write('github.com/andybalholm/brotli v1.1.1 h1:PR2pgnyFznKEugtsUo0xLdDop5SKXd5Qf5ysW+7XdTA=\ngithub.com/andybalholm/brotli v1.1.1/go.mod h1:05ib4cKhjx3OQYUY22hTVd34Bc8upXjOLL2rKwwZBoA=\n')
-  for filename in ('mobile_worker.go', 'mobile_worker_test.go', 'mobile_workbuddy_test.go', 'mobile_zlib.go', 'mobile_zlib_test.go'):
-    (plugins / filename).write_text((overlay / filename).read_text())
+  for file in overlay.glob('mobile_*.go'):
+    if file.name in {'mobile_host.go','mobile_library.go','mobile_login.go','mobile_node_zip_test.go'}:
+      continue
+    destination: Path = gui if '_gui' in file.name else plugins
+    (destination / file.name).write_bytes(file.read_bytes())
   from mobile_usage import apply as wire_usage
   wire_usage(root, edit)
   wrapper: str = json.dumps((overlay / 'bun_compat.js').read_text(), ensure_ascii=False)
   (plugins / 'mobile_host.go').write_text((overlay / 'mobile_host.go').read_text() + '\nconst mobileWrapper = ' + wrapper + '\n')
-  (plugins / 'mobile_provider.go').write_text((overlay / 'mobile_provider.go').read_text())
-  for filename in ('mobile_hooks.go', 'mobile_flow.go', 'mobile_hooks_test.go'):
-    (plugins / filename).write_text((overlay / filename).read_text())
-  (plugins / 'mobile_install.go').write_text((overlay / 'mobile_install.go').read_text())
-  (plugins / 'mobile_provider_test.go').write_text((overlay / 'mobile_provider_test.go').read_text())
-  (plugins / 'mobile_runtime_test.go').write_text((overlay / 'mobile_runtime_test.go').read_text())
-  (plugins / 'mobile_install_test.go').write_text((overlay / 'mobile_install_test.go').read_text())
-  (plugins / 'mobile_git_test.go').write_text((overlay / 'mobile_git_test.go').read_text())
-  (plugins / 'mobile_discovery_test.go').write_text((overlay / 'mobile_discovery_test.go').read_text())
-  (gui / 'mobile_market_gui_test.go').write_text((overlay / 'mobile_market_gui_test.go').read_text())
-  for filename in ('mobile_pages.go', 'mobile_pages_test.go', 'mobile_pages_gui.go', 'mobile_pages_gui_test.go'):
-    destination = gui if '_gui' in filename else plugins
-    (destination / filename).write_text((overlay / filename).read_text())
   edit(plugins / 'mobile_provider.go', 'if _, only := Middleware(spec); only {', 'if w, only := Window(spec); w != nil && (only || w.Page != nil && w.Page.Service != nil) { return "", false }\n\tif _, only := Middleware(spec); only {')
   pages = gui / 'pluginpage.go'
   edit(pages, 'if strings.HasPrefix(rel, pageServicePath) {', 'if page != nil && page.service != nil && mobilePageService(rw, r, page, rel) { return }\n\tif strings.HasPrefix(rel, pageServicePath) {')
@@ -131,3 +121,49 @@ func compile(e plugin.Entry, file string) (*mw, error) {''')
   edit(assets / 'plugins.js', '  let query = "";', f'  if ({marker}) tab = "installed";\n  let query = "";')
   line: str = '    if (e.tools?.length && !e.off && !ask) who.append(toolsLine(e.tools, e));'
   edit(assets / 'plugins.js', line, line + '\n' + (overlay / 'try_tool.js').read_text())
+
+  edit(plugins / 'store.go', '\tleaveUsersOut(&l)\n\tpluginsList.path', '''\tleaveUsersOut(&l)
+  if os.Getenv("MAGPIE_IOS_GATEWAY") == "1" {
+    for i, e := range l.Plugins {
+      if IsPath(e.Spec) { l.Plugins[i].Spec = iosCurrentBundle(e.Spec) }
+    }
+  }
+  pluginsList.path''')
+  edit(pages, 'func windowParts() (pages []pluginPage, panels []pluginPanel) {', '''func windowParts() ([]pluginPage, []pluginPanel) {
+  pages, panels, _ := iosWindowParts()
+  return pages, panels
+}
+
+func iosWindowParts() (pages []pluginPage, panels []pluginPanel, failure error) {''')
+  edit(pages, '\tfor _, e := range plugin.Load().Plugins {\n\t\tif e.Off {\n\t\t\tcontinue\n\t\t}\n\t\tw, only := plugin.Window(plugin.Target(e.Spec))', '''  list,err := plugin.LoadNow()
+  if err!=nil {return nil,nil,err}
+  roots,err := plugin.IOSWindowPackages(list.Plugins)
+  if err!=nil {return nil,nil,err}
+  for _,e:=range list.Plugins {
+    if e.Off {continue}
+    root:=roots[e.Spec]
+    if root=="" {root=plugin.Target(e.Spec)}
+    w,only:=plugin.Window(root)''')
+  edit(pages, '\treturn pages, panels\n}', '\treturn pages, panels, nil\n}')
+  edit(pages, '\t\tout := pluginPages()', '''    out,_,err:=iosWindowParts()
+    if err!=nil { http.Error(rw,"plugin catalog unavailable",http.StatusServiceUnavailable);return }''')
+  edit(pages, '\t\t_, out := windowParts()', '''    _,out,err:=iosWindowParts()
+    if err!=nil { http.Error(rw,"plugin catalog unavailable",http.StatusServiceUnavailable);return }''')
+  asset: Path = gui / 'assets/pluginpages.js'
+  edit(asset, '  async function load() {\n    loadPanels();', '''  let sequence = 0
+  async function load() {
+    const request = ++sequence
+    loadPanels(request);''')
+  edit(asset, 'try { list = await api("plugin-pages"); } catch { return; }', '''try { list = await api("plugin-pages"); } catch { return false; }
+    if (request !== sequence || !Array.isArray(list) || list.some(e => !e || typeof e.key !== 'string')) return false''')
+  edit(asset, '    for (const b of nav.querySelectorAll("button[data-plugin-page]")) if (!keys.has(b.dataset.view)) b.remove();', '''    const buttons = new Map()
+    for (const button of nav.querySelectorAll('button[data-plugin-page]')) {
+      const key = button.dataset.view
+      if (keys.has(key)) buttons.set(key, button)
+      else button.remove()
+    }''')
+  edit(asset, '      let b = nav.querySelector(`button[data-plugin-page][data-view="${e.key}"]`);', '      let b = buttons.get(e.key);')
+  edit(asset, '  async function loadPanels() {', '  async function loadPanels(request) {')
+  edit(asset, '    panelList = list;', '    if (request !== sequence) return;\n    panelList = list;')
+  edit(gui / 'assets/plugins.js', '  async function refresh() {', '''  async function refresh() {
+    window.dispatchEvent(new Event('magpie-plugin-change'))''')

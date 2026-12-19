@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT: Path = Path(__file__).resolve().parents[2]
-BASELINE: str = "5ab044d0a429c79d546e028c3ab93635e171e8ce"
+BASELINE: str = "5f2bc9f11be8e67866c1a7110d36a103fde41c83"
 EXTENSIONS: set[str] = {".swift", ".go", ".py", ".m", ".mm", ".h", ".c", ".css", ".js", ".sh"}
 
 

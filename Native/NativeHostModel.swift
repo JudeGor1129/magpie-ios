@@ -301,6 +301,21 @@ final class NativeHostModel: ObservableObject {
     endBackgroundGraceIfLocalWorkIsComplete()
   }
 
+  #if DEBUG && targetEnvironment(simulator)
+  nonisolated private static func testPageArchive() -> Data? {
+    let environment = ProcessInfo.processInfo.environment
+    guard environment["MAGPIE_UI_TEST"] == "1",
+          let archive = environment["MAGPIE_UI_ORIGINAL_PAGE"].flatMap({ Data(base64Encoded: $0) }),
+          archive.count == 11757,
+          SHA256.hash(data: archive).map({ String(format: "%02x", $0) }).joined() == "23dac0bdca240fe4b52f76203bf8ba4526d46ae8f75d412c15ec249b6c65a059" else { return nil }
+    return archive
+  }
+
+  func importTestPage() {
+    if let data = Self.testPageArchive() { importLocalPluginBundle(data: data, fileName: "ChatGPT-Usage-1.1.0.zip") }
+  }
+  #endif
+
   private func importedPlugin() {
     if !plugins.pageIsRemote { plugins.refreshData() }
     if !home.pageIsRemote { home.refreshData() }
@@ -329,11 +344,7 @@ final class NativeHostModel: ObservableObject {
     worker.async { [weak self] in
       let result = Self.startCore(rootPath: rootPath)
       #if DEBUG && targetEnvironment(simulator)
-      let environment = ProcessInfo.processInfo.environment
-      if case .success = result, environment["MAGPIE_UI_TEST"] == "1",
-         let archive = environment["MAGPIE_UI_ORIGINAL_PAGE"].flatMap({ Data(base64Encoded: $0) }),
-         archive.count == 11757,
-         SHA256.hash(data: archive).map({ String(format: "%02x", $0) }).joined() == "23dac0bdca240fe4b52f76203bf8ba4526d46ae8f75d412c15ec249b6c65a059" {
+      if case .success = result, ProcessInfo.processInfo.environment["MAGPIE_UI_HOT_IMPORT"] == nil, let archive = Self.testPageArchive() {
         _ = Self.importPluginBundleCore(archive: archive, isSource: false)
       }
       #endif
@@ -995,8 +1006,8 @@ final class NativeHostModel: ObservableObject {
         case .success(let outcome):
           self.importedPlugin()
           self.notice = outcome.enabled
-            ? "插件包已安全打包并登记；本机支持其中工具、API Key 与兼容的 OAuth Provider。"
-            : "插件包已打包并登记，但保留原有停用状态；本机支持范围包括工具和部分 Provider 接口。"
+            ? "已启用：\(outcome.name)。若包含独立页面，请从左上角「页面插件」打开。"
+            : "已导入：\(outcome.name)。保留原有停用状态，请在插件列表中启用。"
           completion?(true)
         case .failure(let failure):
           self.notice = failure.message

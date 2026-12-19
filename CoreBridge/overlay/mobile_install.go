@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -47,7 +48,7 @@ var iosGitRepoPart = lazyre.New(`^[A-Za-z0-9_.-]+$`)
 var iosGitRefPart = lazyre.New(`^[A-Za-z0-9._/-]+$`)
 var iosGitCommit = lazyre.New(`(?i)^[0-9a-f]{40,64}$`)
 var iosNPMRegistryMu sync.Mutex
-var iosNPMInstallMu sync.Mutex
+var iosNPMInstallSlot = make(chan struct{}, 1)
 var iosNPMInstaller func(context.Context, string) (string, string, error)
 
 type IOSPackageBundle struct {
@@ -267,49 +268,27 @@ func IOSGitPackageCommit(spec string) string {
 }
 
 func IOSGitPackageName(spec string) string {
-	if !IsGit(spec) || IsPath(spec) {
+	if !IsGit(spec) {
 		return ""
 	}
-	root, ok := IOSPackageTarget(spec)
-	if !ok {
+	registry, err := readIOSRegistry()
+	if err != nil {
 		return ""
 	}
-	return iosPackageRootName(root)
+	_, name := registry.resolve(spec)
+	return name
 }
 
 func IOSPackageTarget(spec string) (string, bool) {
 	if IsPath(spec) {
 		return "", false
 	}
-	data, err := os.ReadFile(iosNPMRegistryPath())
+	registry, err := readIOSRegistry()
 	if err != nil {
 		return "", false
 	}
-	var mapping iosNPMRegistryMap
-	if json.Unmarshal(data, &mapping) != nil {
-		return "", false
-	}
-	root := mapping.Specs[spec]
-	if root == "" && !IsGit(spec) {
-		root = mapping.Packages[Name(spec)]
-	}
-	if root == "" || !filepath.IsAbs(root) {
-		return "", false
-	}
-	packageName := iosPackageRootName(root)
-	if packageName == "" || !IsGit(spec) && packageName != Name(spec) {
-		return "", false
-	}
-	base := filepath.Join(settings.Dir(), "ios-plugins")
-	rel, err := filepath.Rel(base, root)
-	if err != nil || filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", false
-	}
-	return root, true
+	root, _ := registry.resolve(spec)
+	return root, root != ""
 }
 
 func RemoveIOSPackage(spec string) error {
@@ -500,6 +479,73 @@ func parseIOSGitHubSpec(spec string) (string, string, string, error) {
 	return parts[0], parts[1], ref, nil
 }
 
+func iosAcquireInstall(ctx context.Context) error {
+	select {
+	case iosNPMInstallSlot <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			iosReleaseInstall()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func iosReleaseInstall() {
+	<-iosNPMInstallSlot
+}
+
+func iosRetryDownload(ctx context.Context, timeout time.Duration, fetch func(context.Context) ([]byte, error)) ([]byte, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data, err := fetch(ctx)
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, canceled
+		}
+		if err == nil {
+			return data, nil
+		}
+		if attempt != 0 || !(errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+			return nil, err
+		}
+	}
+}
+
+func iosGetPackage(client *http.Client, request *http.Request, limit int64, statusPrefix, limitMessage string) ([]byte, error) {
+	return iosRetryDownload(request.Context(), client.Timeout, func(ctx context.Context) ([]byte, error) {
+		response, err := source.DoOfficial(client, request.WithContext(ctx))
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("%s %d %s", statusPrefix, response.StatusCode, http.StatusText(response.StatusCode))
+		}
+		if response.ContentLength > limit {
+			return nil, errors.New(limitMessage)
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+		if int64(len(data)) > limit {
+			return nil, errors.New(limitMessage)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) < response.ContentLength {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return data, nil
+	})
+}
+
 func fetchIOSGitHub(ctx context.Context, requestURL, accept string, limit int64) ([]byte, error) {
 	requestContext := netproxy.Downloads(ctx)
 	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, requestURL, nil)
@@ -517,22 +563,7 @@ func fetchIOSGitHub(ctx context.Context, requestURL, accept string, limit int64)
 		}
 		return nil
 	}}
-	response, err := source.DoOfficial(&client, request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub returned HTTP %d", response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, errors.New("GitHub package archive exceeds its download limit")
-	}
-	return data, nil
+	return iosGetPackage(&client, request, limit, "GitHub returned HTTP", "GitHub package archive exceeds its download limit")
 }
 
 func iosGitHubCommit(ctx context.Context, owner, repository, ref string) (string, error) {
@@ -574,8 +605,10 @@ func DownloadIOSGitPackage(ctx context.Context, spec string) (IOSPackageBundle, 
 	if err != nil {
 		return IOSPackageBundle{}, err
 	}
-	iosNPMInstallMu.Lock()
-	defer iosNPMInstallMu.Unlock()
+	if err := iosAcquireInstall(ctx); err != nil {
+		return IOSPackageBundle{}, err
+	}
+	defer iosReleaseInstall()
 	commit, err := iosGitHubCommit(ctx, owner, repository, ref)
 	if err != nil {
 		return IOSPackageBundle{}, err
@@ -616,6 +649,9 @@ func DownloadIOSGitPackage(ctx context.Context, spec string) (IOSPackageBundle, 
 		}
 	}
 	parsedManifest := iosNPMManifestMap(manifestData)
+	if err := ctx.Err(); err != nil {
+		return IOSPackageBundle{}, err
+	}
 	return IOSPackageBundle{Commit: commit, Name: manifest.Name, Version: manifest.Version, Entry: entry, Files: state.files, Manifest: parsedManifest, ManifestData: manifestData}, nil
 }
 
@@ -631,8 +667,10 @@ func DownloadIOSPackage(ctx context.Context, spec string) (IOSPackageBundle, err
 	if IsPath(spec) || IsGit(spec) {
 		return IOSPackageBundle{}, errors.New("iOS marketplace installer accepts npm packages only")
 	}
-	iosNPMInstallMu.Lock()
-	defer iosNPMInstallMu.Unlock()
+	if err := iosAcquireInstall(ctx); err != nil {
+		return IOSPackageBundle{}, err
+	}
+	defer iosReleaseInstall()
 	name := Name(spec)
 	requested := "latest"
 	if selected, ok := strings.CutPrefix(spec, name+"@"); ok && selected != "" {
@@ -651,6 +689,9 @@ func DownloadIOSPackage(ctx context.Context, spec string) (IOSPackageBundle, err
 	entry := iosNPMModuleEntry(parsed, state.files)
 	if entry == "" {
 		return IOSPackageBundle{}, errors.New("npm package does not declare a JS or TS plugin entry")
+	}
+	if err := ctx.Err(); err != nil {
+		return IOSPackageBundle{}, err
 	}
 	bundle := IOSPackageBundle{Name: name, Version: version, Entry: entry, Files: state.files, Manifest: parsed, ManifestData: manifestData}
 	if state.fingerprint {
@@ -694,13 +735,23 @@ func iosNPMDependency(alias, requested string) (string, string, error) {
 	return name, version, nil
 }
 
+func iosFetchNPM(ctx context.Context, name, suffix string, limit int64) ([]byte, error) {
+	return iosRetryDownload(ctx, http.DefaultClient.Timeout, func(ctx context.Context) ([]byte, error) {
+		data, err := fetchNPM(ctx, name, suffix, limit+1)
+		if int64(len(data)) > limit {
+			return nil, errors.New("npm metadata exceeds its download limit")
+		}
+		return data, err
+	})
+}
+
 func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, string, error) {
 	if wanted == "" || strings.EqualFold(wanted, "latest") {
 		wanted = "latest"
 	}
 	base := "/" + npmPath(name)
 	if exactVersion.MatchString(wanted) || wanted == "latest" {
-		data, err := fetchNPM(ctx, name, base+"/"+url.PathEscape(wanted), 6<<20)
+		data, err := iosFetchNPM(ctx, name, base+"/"+url.PathEscape(wanted), 6<<20)
 		if err == nil {
 			var v iosNPMPackageVersion
 			if json.Unmarshal(data, &v) == nil && v.Version != "" {
@@ -712,7 +763,7 @@ func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, st
 				}
 				if wanted == "latest" && exactVersion.MatchString(v.Version) {
 					wanted = v.Version
-					if data, err = fetchNPM(ctx, name, base+"/"+wanted, 6<<20); err == nil {
+					if data, err = iosFetchNPM(ctx, name, base+"/"+wanted, 6<<20); err == nil {
 						return data, wanted, nil
 					}
 				}
@@ -721,7 +772,7 @@ func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, st
 			return nil, "", err
 		}
 	}
-	data, err := fetchNPM(ctx, name, base, 18<<20)
+	data, err := iosFetchNPM(ctx, name, base, 18<<20)
 	if err != nil {
 		return nil, "", err
 	}
@@ -740,7 +791,7 @@ func iosNPMResolveMetadata(ctx context.Context, name, wanted string) ([]byte, st
 		if raw := document.Versions[wanted]; len(raw) > 0 {
 			return raw, wanted, nil
 		}
-		data, err = fetchNPM(ctx, name, base+"/"+url.PathEscape(wanted), 6<<20)
+		data, err = iosFetchNPM(ctx, name, base+"/"+url.PathEscape(wanted), 6<<20)
 		return data, wanted, err
 	}
 	var selected json.RawMessage
@@ -776,6 +827,26 @@ func iosNPMIsRange(wanted string) bool {
 	return len(parts) < 3 && iosNPMNumeric.MatchString(parts[0])
 }
 
+func (s *iosNPMResolveState) addFiles(dir string, files map[string][]byte) error {
+	total := s.bytes
+	for relative, content := range files {
+		destination := path.Join(dir, relative)
+		if _, exists := s.files[destination]; exists {
+			return fmt.Errorf("npm dependency path collides at %s", destination)
+		}
+		total += int64(len(content))
+	}
+	if total > iosNPMExpandedLimit || s.count+len(files) > iosNPMFileLimit {
+		return errors.New("npm dependency tree exceeds expanded size limits")
+	}
+	for relative, content := range files {
+		s.files[path.Join(dir, relative)] = content
+	}
+	s.bytes = total
+	s.count += len(files)
+	return nil
+}
+
 func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir string, depth int, top bool) (string, iosNPMPackageVersion, error) {
 	if ctx.Err() != nil {
 		return "", iosNPMPackageVersion{}, ctx.Err()
@@ -787,24 +858,14 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 	if version := s.installed[key]; version != "" {
 		if sourceDir := s.locations[key]; sourceDir != "" && sourceDir != dir {
 			prefix := strings.TrimSuffix(sourceDir, "/") + "/"
-			var cached []struct {
-				name string
-				data []byte
-			}
+			cached := make(map[string][]byte)
 			for file, data := range s.files {
-				if strings.HasPrefix(file, prefix) {
-					cached = append(cached, struct {
-						name string
-						data []byte
-					}{path.Join(dir, strings.TrimPrefix(file, prefix)), data})
+				if relative, ok := strings.CutPrefix(file, prefix); ok {
+					cached[relative] = data
 				}
 			}
-			for _, file := range cached {
-				if _, exists := s.files[file.name]; !exists {
-					s.files[file.name] = file.data
-					s.bytes += int64(len(file.data))
-					s.count++
-				}
+			if err := s.addFiles(dir, cached); err != nil {
+				return "", iosNPMPackageVersion{}, err
 			}
 		}
 		return version, iosNPMPackageVersion{}, nil
@@ -835,17 +896,8 @@ func (s *iosNPMResolveState) install(ctx context.Context, name, wanted, dir stri
 			s.fingerprint = true
 		}
 	}
-	for relative, content := range files {
-		destination := path.Join(dir, relative)
-		if _, exists := s.files[destination]; exists {
-			return "", iosNPMPackageVersion{}, fmt.Errorf("npm dependency path collides at %s", destination)
-		}
-		s.bytes += int64(len(content))
-		s.count++
-		if s.bytes > iosNPMExpandedLimit || s.count > iosNPMFileLimit {
-			return "", iosNPMPackageVersion{}, errors.New("npm dependency tree exceeds expanded size limits")
-		}
-		s.files[destination] = content
+	if err := s.addFiles(dir, files); err != nil {
+		return "", iosNPMPackageVersion{}, err
 	}
 	s.installed[key] = manifest.Version
 	s.locations[key] = dir
@@ -889,6 +941,9 @@ func (s *iosNPMResolveState) installDependencies(ctx context.Context, manifest i
 	}
 	sort.Strings(dependencyNames)
 	for _, dep := range dependencyNames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !pkgName.MatchString(dep) {
 			return fmt.Errorf("unsupported npm dependency name %q", dep)
 		}
@@ -916,7 +971,7 @@ func (s *iosNPMResolveState) installDependencies(ctx context.Context, manifest i
 			return fmt.Errorf("dependency %s required by %s@%s: %w", dep, parentName, manifest.Version, err)
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func iosNPMVersionMatches(version, constraint string) bool {
@@ -1125,20 +1180,9 @@ func iosNPMTarball(ctx context.Context, packageName string, dist iosNPMDist) ([]
 		}
 		return nil
 	}
-	response, err := source.DoOfficial(&client, request)
+	data, err := iosGetPackage(&client, request, iosNPMPackageLimit, "tarball server returned", "compressed npm package exceeds 20 MiB")
 	if err != nil {
 		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tarball server returned %s", response.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, iosNPMPackageLimit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > iosNPMPackageLimit {
-		return nil, errors.New("compressed npm package exceeds 20 MiB")
 	}
 	if err := iosNPMVerifyIntegrity(data, dist); err != nil {
 		return nil, err
@@ -1192,11 +1236,23 @@ func iosNPMVerifyIntegrity(data []byte, dist iosNPMDist) error {
 	return errors.New("npm package has no integrity checksum")
 }
 
+func iosFinishTarball(reader *gzip.Reader) error {
+	n, err := io.Copy(io.Discard, io.LimitReader(reader, iosNPMExpandedLimit+1))
+	if err != nil {
+		return err
+	}
+	if n > iosNPMExpandedLimit {
+		return errors.New("package archive has excessive trailing data")
+	}
+	return nil
+}
+
 func iosNPMTarballFiles(data []byte) (map[string][]byte, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
+	defer reader.Close()
 	archive := tar.NewReader(reader)
 	files := map[string][]byte{}
 	var expanded int64
@@ -1243,6 +1299,9 @@ func iosNPMTarballFiles(data []byte) (map[string][]byte, error) {
 	}
 	if len(files) == 0 {
 		return nil, errors.New("npm tarball contains no regular files")
+	}
+	if err := iosFinishTarball(reader); err != nil {
+		return nil, err
 	}
 	return files, nil
 }
@@ -1314,6 +1373,9 @@ func iosGitTarballFiles(data []byte) (map[string][]byte, error) {
 	}
 	if archiveRoot == "" || len(files) == 0 {
 		return nil, errors.New("GitHub archive is empty")
+	}
+	if err := iosFinishTarball(reader); err != nil {
+		return nil, err
 	}
 	return files, nil
 }
@@ -1405,13 +1467,18 @@ func iosNPMExport(raw json.RawMessage) string {
 
 func IOSPluginModules(middleware bool) []string {
 	modules := []string{"@opencode-ai/plugin", "@opencode-ai/plugin/bun/node:crypto", "bun"}
+	addNode := func(names ...string) {
+		for _, name := range names {
+			modules = append(modules, name, "node:"+name)
+		}
+	}
 	if middleware {
-		return append(modules, "node:crypto", "crypto", "node:http", "http")
+		addNode("crypto", "http")
+	} else {
+		addNode(iosWorkerNodeModules[:]...)
+		addNode("child_process")
 	}
-	for _, name := range iosWorkerNodeModules {
-		modules = append(modules, name, "node:"+name)
-	}
-	return append(modules, "child_process", "node:child_process")
+	return modules
 }
 
 func IOSModuleSource(source, relative string, loader api.Loader) (string, error) {
@@ -1436,12 +1503,10 @@ func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName st
 		return errors.New("npm package bundle metadata is invalid")
 	}
 	middlewareEntry, only := IOSMiddlewareEntry(bundle.Manifest, bundle.Files)
-	format := api.FormatCommonJS
 	if only {
 		if middlewareEntry != bundle.Entry {
 			return errors.New("inconsistent middleware entry")
 		}
-		format = api.FormatESModule
 	}
 	if _, err := safeIOSPackagePath(outputName); err != nil || (filepath.Ext(outputName) != ".cjs" && filepath.Ext(outputName) != ".js" && filepath.Ext(outputName) != ".mjs") {
 		return errors.New("npm bundle output path is invalid")
@@ -1473,70 +1538,7 @@ func BuildIOSPluginBundle(staging string, bundle IOSPackageBundle, outputName st
 	if err != nil {
 		return errors.New("npm package entry is invalid")
 	}
-	stagingRoot, err := filepath.EvalSymlinks(staging)
-	if err != nil {
-		return err
-	}
-	pluginFiles := api.Plugin{Name: "ios-npm-package", Setup: func(build api.PluginBuild) {
-		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-			file := args.Path
-			if !filepath.IsAbs(file) {
-				file = filepath.Join(stagingRoot, file)
-			}
-			file, err := filepath.Abs(file)
-			if err != nil {
-				return api.OnLoadResult{}, errors.New("npm module path is invalid")
-			}
-			file, err = filepath.EvalSymlinks(file)
-			if err != nil {
-				return api.OnLoadResult{}, errors.New("npm module path cannot be normalized")
-			}
-			relative, err := filepath.Rel(stagingRoot, file)
-			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-				return api.OnLoadResult{}, errors.New("npm module leaves package directory")
-			}
-			relative = filepath.ToSlash(relative)
-			content, ok := bundle.Files[relative]
-			if !ok {
-				return api.OnLoadResult{}, fmt.Errorf("npm module was not verified: %s", relative)
-			}
-			loader := api.LoaderJS
-			switch strings.ToLower(filepath.Ext(relative)) {
-			case ".ts":
-				loader = api.LoaderTS
-			case ".tsx":
-				loader = api.LoaderTSX
-			case ".jsx":
-				loader = api.LoaderJSX
-			case ".json":
-				loader = api.LoaderJSON
-			case ".css":
-				loader = api.LoaderCSS
-			}
-			sourceText := string(content)
-			if !only {
-				sourceText, err = IOSModuleSource(sourceText, relative, loader)
-				if err != nil {
-					return api.OnLoadResult{}, err
-				}
-			}
-			return api.OnLoadResult{Contents: &sourceText, Loader: loader, ResolveDir: filepath.Dir(file)}, nil
-		})
-	}}
-	result := api.Build(api.BuildOptions{
-		AbsWorkingDir: staging,
-		EntryPoints:   []string{filepath.FromSlash(entry)},
-		Outfile:       filepath.Join(staging, outputName),
-		Bundle:        true,
-		Write:         false,
-		Format:        format,
-		TsconfigRaw:   "{}",
-		Platform:      api.PlatformNeutral,
-		Target:        api.ES2020,
-		MainFields:    []string{"module", "main"},
-		External:      IOSPluginModules(only),
-		Plugins:       []api.Plugin{pluginFiles},
-	})
+	result := IOSCompilePackage(staging, entry, outputName, bundle.Files, only)
 	if len(result.Errors) != 0 {
 		for _, message := range result.Errors {
 			if strings.Contains(message.Text, "child_process") {
@@ -1634,4 +1636,79 @@ func IOSNPMBundleDigest(bundle IOSPackageBundle) string {
 	}
 	_, _ = hash.Write([]byte(bundle.Name + "@" + bundle.Version))
 	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func IOSCompilePackage(staging, entry, outputName string, files map[string][]byte, only bool) api.BuildResult {
+	format := api.FormatCommonJS
+	if only {
+		format = api.FormatESModule
+	}
+	staging, err := filepath.Abs(staging)
+	if err != nil {
+		return api.BuildResult{Errors: []api.Message{{Text: err.Error()}}}
+	}
+	stagingRoot, err := filepath.EvalSymlinks(staging)
+	if err != nil {
+		return api.BuildResult{Errors: []api.Message{{Text: err.Error()}}}
+	}
+	pluginFiles := api.Plugin{Name: "ios-npm-package", Setup: func(build api.PluginBuild) {
+		build.OnLoad(api.OnLoadOptions{Filter: ".*", Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+			file := args.Path
+			if !filepath.IsAbs(file) {
+				file = filepath.Join(stagingRoot, file)
+			}
+			file, err := filepath.Abs(file)
+			if err != nil {
+				return api.OnLoadResult{}, errors.New("npm module path is invalid")
+			}
+			file, err = filepath.EvalSymlinks(file)
+			if err != nil {
+				return api.OnLoadResult{}, errors.New("npm module path cannot be normalized")
+			}
+			relative, err := filepath.Rel(stagingRoot, file)
+			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+				return api.OnLoadResult{}, errors.New("npm module leaves package directory")
+			}
+			relative = filepath.ToSlash(relative)
+			content, ok := files[relative]
+			if !ok {
+				return api.OnLoadResult{}, fmt.Errorf("npm module was not verified: %s", relative)
+			}
+			loader := api.LoaderJS
+			switch strings.ToLower(filepath.Ext(relative)) {
+			case ".ts", ".mts", ".cts":
+				loader = api.LoaderTS
+			case ".tsx":
+				loader = api.LoaderTSX
+			case ".jsx":
+				loader = api.LoaderJSX
+			case ".json":
+				loader = api.LoaderJSON
+			case ".css":
+				loader = api.LoaderCSS
+			}
+			sourceText := string(content)
+			if !only {
+				sourceText, err = IOSModuleSource(sourceText, relative, loader)
+				if err != nil {
+					return api.OnLoadResult{}, err
+				}
+			}
+			return api.OnLoadResult{Contents: &sourceText, Loader: loader, ResolveDir: filepath.Dir(file)}, nil
+		})
+	}}
+	return api.Build(api.BuildOptions{
+		AbsWorkingDir: staging,
+		EntryPoints:   []string{filepath.FromSlash(entry)},
+		Outfile:       filepath.Join(staging, outputName),
+		Bundle:        true,
+		Write:         false,
+		Format:        format,
+		TsconfigRaw:   "{}",
+		Platform:      api.PlatformNeutral,
+		Target:        api.ES2020,
+		MainFields:    []string{"module", "main"},
+		External:      IOSPluginModules(only),
+		Plugins:       []api.Plugin{pluginFiles},
+	})
 }

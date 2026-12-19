@@ -8,11 +8,10 @@ def apply(root: Path, edit: Callable[..., None]) -> None:
   provider: Path = root / 'internal/provider'
   plugin: Path = root / 'internal/plugin'
   bridge: Path = root / 'cmd/magpieios'
-  for path, files in [(plugin, ['mobile_node.go', 'mobile_node_test.go', 'mobile_auth.go', 'mobile_auth_test.go']), (bridge, ['mobile_node_zip_test.go', 'ios_usage_host.go', 'ios_usage_host_test.go']), (provider, ['ios_usage_bindings.go', 'ios_usage_bindings_test.go'])]:
+  for path, files in [(bridge, ['mobile_node_zip_test.go', 'ios_usage_host.go', 'ios_usage_host_test.go']), (provider, ['ios_usage_bindings.go', 'ios_usage_bindings_test.go'])]:
     for name in files:
       (path / name).write_bytes((source / name).read_bytes())
   (bridge / 'testdata' / 'ChatGPT-Usage-1.1.0.zip').write_bytes((source / 'testdata' / 'ChatGPT-Usage-1.1.0.zip').read_bytes())
-  edit(plugin / 'mobile_worker.go', 'switch strings.TrimPrefix(args.Path, "node:") {\n\t\t\tcase "http", "path", "path/posix", "url", "buffer", "os", "fs", "fs/promises", "crypto", "zlib", "bun":', 'if iosWorkerBuiltin(args.Path) {')
   edit(plugin / 'page.go', 'var PageReads = []string{"usage:summary", "usage:day", "providers:list"}', 'var PageReads = []string{"usage:summary", "usage:day", "providers:list", "chatgpt:usage"}')
   edit(provider / 'signin.go', 'loginsSeenAt.Store(0)\n\tforgetAccountCaches()\n\treturn using, nil', 'iosUsageChanged(l.Agent, l.User)\n\tloginsSeenAt.Store(0)\n\tforgetAccountCaches()\n\treturn using, nil')
   edit(provider / 'chatgpt_api.go', 'user = l.User // another workspace', 'iosUsageChanged(l.Agent, l.User)\n\tuser = l.User // another workspace')

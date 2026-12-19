@@ -15,7 +15,7 @@ concurrency:
 jobs:
   plugins:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       GOTOOLCHAIN: local
       UPSTREAM_DIR: build/upstream
@@ -30,6 +30,9 @@ jobs:
           cache-dependency-path: build/upstream/go.sum
       - run: python3 CoreBridge/prepare.py
       - run: bash ci/full/test-plugins.sh
+      - name: Race detector for catalog updates and package transfers
+        working-directory: build/core/source
+        run: go test -race -count=5 -timeout=5m -tags nogui ./internal/plugin -run '^TestIOSNPM(Catalog|Download|OptionalDependency|ArchiveTrailer|CachedDependency)' -v
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: success()
         with:

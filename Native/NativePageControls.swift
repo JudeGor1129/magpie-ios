@@ -68,7 +68,7 @@ final class NativePageControls: ObservableObject {
     guard let data = value.data(using: .utf8),
           let pages = try? JSONDecoder().decode([NativePluginPage].self, from: data) else { return }
     var seen: Set<String> = []
-    let checked: [NativePluginPage] = Array(pages.prefix(64)).filter { page in
+    let checked: [NativePluginPage] = pages.filter { page in
       let valid: Bool = page.key.hasPrefix("plugin-") && page.key.count > 7 && page.key.utf8.count <= 240
         && page.key.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 45 || $0 == 95 }
         && !page.title.isEmpty && page.title.count <= 120 && !seen.contains(page.key)
@@ -85,11 +85,14 @@ final class NativePageControls: ObservableObject {
   func openPluginPage(_ key: String, model: NativeHostModel) {
     guard containsPluginPage(key), let session, session.canPresent, !session.pageIsLoading,
           let webView, !webView.isLoading, let page = webView.url, let target = session.pageURL,
-          page.scheme == target.scheme, page.host == target.host, page.port == target.port else { return }
+          page.scheme == target.scheme, page.host == target.host, page.port == target.port else {
+      model.setNotice("页面尚未就绪，请稍后再试。")
+      return
+    }
     webView.magpieScript(Self.pluginClickScript, arguments: ["key":key]) { [weak self, weak model, weak webView] result in
       guard self?.webView === webView, session.pageURL == target else { return }
       if case .success(let value) = result, value as? Bool == true { return }
-      model?.setNotice("插件页面暂不可用，请检查插件是否已启用。")
+      session.refreshPluginPages(manual: true)
     }
   }
 
@@ -214,13 +217,14 @@ final class NativePageControls: ObservableObject {
       report()
     })
     report()
+    window.addEventListener('magpie-plugin-change', () => window.webkit.messageHandlers.\(pluginPagesChannel).postMessage('catalog-changed'))
     const nav = document.querySelector('#nav')
     if (nav) {
       let sent
       const reportPages = () => {
         const pluginPages = [...nav.querySelectorAll('button[data-plugin-page]')].map(button => ({
-          key: button.dataset.view,
-          title: button.querySelector('span')?.textContent?.trim() || button.textContent?.trim() || button.dataset.view
+          key: button.dataset.view || '',
+          title: Array.from(button.querySelector('span')?.textContent?.trim() || button.textContent?.trim() || button.dataset.view || '').slice(0,120).join('')
         }))
         const value = JSON.stringify(pluginPages)
         if (value === sent) return
@@ -228,7 +232,9 @@ final class NativePageControls: ObservableObject {
         window.webkit.messageHandlers.\(pluginPagesChannel).postMessage(value)
       }
       const pagesObserver = new MutationObserver(reportPages)
-      pagesObserver.observe(nav, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-view']})
+      pagesObserver.observe(nav, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['data-view','data-plugin-page']})
+      window.addEventListener('pageshow', () => { sent = undefined; reportPages() })
+      window.addEventListener('magpie-plugin-index', () => { sent = undefined; reportPages() })
       reportPages()
     }
     \(longProviderList)
