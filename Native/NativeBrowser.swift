@@ -111,7 +111,7 @@ struct NativeBrowserStartScreen: View {
   @State private var validationMessage: String?
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           VStack(alignment: .leading, spacing: 10) {
@@ -175,8 +175,7 @@ struct NativeBrowserStartScreen: View {
         }
       }
     }
-    .presentationDetents([.large])
-    .presentationDragIndicator(.visible)
+    .magpieSheetSize(.large, grabber: true)
     .sheet(item: $destination) { item in
       NativeBrowserScreen(url: item.url)
         .ignoresSafeArea()

@@ -17,11 +17,11 @@ struct NativeSettingsScreen: View {
 
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       Form {
         Group {
           Section("本地 Magpie 核心") {
-            LabeledContent("状态", value: model.localState.title)
+            MagpieLabeledRow("状态", value: model.localState.title)
               .accessibilityElement(children: .ignore)
               .accessibilityLabel("状态")
               .accessibilityValue(model.localState.title)
@@ -92,7 +92,7 @@ struct NativeSettingsScreen: View {
             NavigationLink {
               NativeAboutScreen(version: updates.currentVersion)
             } label: {
-              LabeledContent {
+              MagpieLabeledRow {
                 Text(verbatim: updates.currentVersion)
               } label: {
                 Label("关于 Magpie", systemImage: "info.circle")
@@ -303,7 +303,7 @@ private struct NativeAboutScreen: View {
       Group {
         Section {
           VStack(spacing: 8) {
-            Image(systemName: "bird.fill")
+            Image(systemName: NativePalette.aboutSymbol)
               .font(.system(size: 42, weight: .medium))
               .foregroundStyle(.indigo)
               .accessibilityHidden(true)
@@ -342,7 +342,7 @@ private struct NativeAboutScreen: View {
             Label("每个远程实例单独在内存中保存 Cookie，重启 App 后清空。远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
           }
           Label("服务地址保存在 App 沙盒中，远程密钥保存在钥匙串。", systemImage: "lock.shield")
-          Label("支持 iOS 16 及以上版本。", systemImage: "iphone")
+          Label("支持 iOS 15 及以上版本。", systemImage: "iphone")
         }
       }
       .listRowBackground(NativePalette.card)

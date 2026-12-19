@@ -8,7 +8,7 @@ struct DashboardView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigation {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
@@ -21,7 +21,7 @@ struct DashboardView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Magpie")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     StatusPill(title: runtime.isRunning ? "Running" : "Stopped", color: runtime.isRunning ? .green : .secondary)
                 }
             }

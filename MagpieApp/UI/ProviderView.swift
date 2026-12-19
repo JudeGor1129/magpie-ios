@@ -5,7 +5,7 @@ struct ProviderView: View {
     @State private var showingAdd = false
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigation {
             List {
                 Section {
                     ForEach(runtime.providers) { provider in
@@ -23,11 +23,11 @@ struct ProviderView: View {
                     Text("Configured providers")
                 }
             }
-            .scrollContentBackground(.hidden)
+            .magpieListBackgroundHidden()
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Providers")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         showingAdd = true
                     } label: {
@@ -84,7 +84,7 @@ struct ProviderEditorView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigation {
             Form {
                 Section("Connection") {
                     TextField("Name", text: $name)

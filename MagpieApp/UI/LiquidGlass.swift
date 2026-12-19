@@ -30,6 +30,11 @@ struct LiquidGlassButtonStyle: ButtonStyle {
         Capsule().fill(.thinMaterial)
     }
 
+    private var pressAnimation: Animation {
+        if #available(iOS 17.0, *) { return .snappy(duration: 0.18) }
+        return .spring(response: 0.18, dampingFraction: 0.82)
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
@@ -49,7 +54,7 @@ struct LiquidGlassButtonStyle: ButtonStyle {
             }
             .opacity(configuration.isPressed ? 0.65 : 1)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+            .animation(pressAnimation, value: configuration.isPressed)
     }
 }
 
@@ -77,10 +82,26 @@ struct EmptyStateView: View {
     let message: String
 
     var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-        } description: {
-            Text(message)
+        if #available(iOS 17.0, *) {
+            ContentUnavailableView {
+                Label(title, systemImage: systemImage)
+            } description: {
+                Text(message)
+            }
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(message).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

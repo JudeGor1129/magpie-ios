@@ -164,6 +164,7 @@ jobs:
           mkdir -p build/unsigned-payload/Payload
           ditto "$app_path" build/unsigned-payload/Payload/Magpie.app
           (cd build/unsigned-payload && /usr/bin/zip -qry ../Magpie-unsigned.ipa Payload)
+          python3 ci/full/deployment.py build/Magpie-unsigned.ipa
           python3 - "build/Magpie-unsigned.ipa" <<'PY'
           from pathlib import Path
           import sys

@@ -5,6 +5,7 @@ mkdir -p build/full/tests
 for script in plugins/library/client.js plugins.js pluginpages.js app.js start.js; do
   node --check --input-type=module < "build/core/source/internal/gui/assets/$script"
 done
+node --test ci/full/test-webkit15.mjs
 node ci/full/catalog.mjs
 bun_version=1.4.2
 if ! command -v bun >/dev/null 2>&1 || [[ "$(bun --version)" != "$bun_version" ]]; then

@@ -71,7 +71,7 @@ struct NativeRootView: View {
       onOpenPlugins: { selectedTab = 3 }
     )
       .magpieTabSurface()
-      .tabItem { Label("Magpie", systemImage: "bird") }
+      .tabItem { Label("Magpie", systemImage: NativePalette.appSymbol) }
       .tag(0)
       .accessibilityIdentifier("magpie.web")
   }
@@ -106,10 +106,10 @@ struct NativeRemoteSignInConfirmation: View {
   var onCancel: () -> Void
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       List {
         Section("远程 Web 管理界面") {
-          LabeledContent("主机", value: preview.host)
+          MagpieLabeledRow("主机", value: preview.host)
           Label("已检测到 Web 管理密钥。密钥内容会隐藏并安全存入钥匙串。", systemImage: "key.fill")
           Text("确认后，密钥只会随首次 ?k= 请求发送到此来源。Magpie 页面可将其换成 HttpOnly 会话 Cookie。远程页面不会获得原生 JavaScript 权限桥接。")
             .font(.footnote)
@@ -141,15 +141,15 @@ struct NativeImportConfirmation: View {
   var onCancel: () -> Void
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       List {
         Section("服务商") {
-          LabeledContent("名称", value: preview.name)
+          MagpieLabeledRow("名称", value: preview.name)
           if let preset = preview.preset, !preset.isEmpty {
-            LabeledContent("预设", value: preset)
+            MagpieLabeledRow("预设", value: preset)
           }
           if !preview.modelNames.isEmpty {
-            LabeledContent("模型", value: preview.modelNames.joined(separator: ", "))
+            MagpieLabeledRow("模型", value: preview.modelNames.joined(separator: ", "))
           }
           if preview.containsCredential {
             Label("链接中包含 API 密钥，密钥内容已隐藏。", systemImage: "key.fill")

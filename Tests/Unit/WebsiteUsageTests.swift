@@ -44,7 +44,7 @@ final class WebsiteUsageTests: XCTestCase {
     web.loadHTMLString(html, baseURL:UsageReading.url)
     for _ in 0..<200 {
       if !web.isLoading, web.url != nil { break }
-      try await Task.sleep(for: .milliseconds(30))
+      try await Task.sleep(nanoseconds: 30_000_000)
     }
     let value = try await web.magpieScript(UsageReading.script,arguments:["expected":"test@example.invalid"])
     let raw = try XCTUnwrap(value as? String)

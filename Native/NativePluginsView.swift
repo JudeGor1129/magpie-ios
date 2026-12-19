@@ -120,7 +120,7 @@ struct NativePluginsScreen: View {
   var body: some View {
     NativeWebScreen(model: model, session: session, pageControls: session.controls, requestedView: "plugins", pluginTools: tools)
     .sheet(isPresented: $showingHelp) {
-      NavigationStack {
+      MagpieNavigation {
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
             Label(model.localState.title, systemImage: localStatusSymbol)
@@ -145,8 +145,7 @@ struct NativePluginsScreen: View {
         }
       }
       .magpieSheet()
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
+      .magpieSheetSize(.mediumAndLarge, grabber: true)
     }
     .sheet(isPresented: $showingLocalPluginImporter, onDismiss: {
       model.pluginFilePickerIsVisible = false
@@ -179,7 +178,7 @@ struct NativePluginsScreen: View {
     .sheet(item: $shareItem) { item in
       NativeActivitySheet(items: [item.url])
         .magpieSheet()
-        .presentationDetents([.medium, .large])
+        .magpieSheetSize(.mediumAndLarge)
     }
     .sheet(item: $browserDestination) { item in
       NativeBrowserScreen(url: item.url).ignoresSafeArea()
@@ -335,13 +334,13 @@ struct NativePluginTools: ToolbarContent {
       .accessibilityIdentifier("magpie.plugins.mode")
     }
     if mode == .local {
-      ToolbarItem(placement: .topBarLeading) {
+      ToolbarItem(placement: .navigationBarLeading) {
         Button(action: showHelp) {
           Label("插件使用说明", systemImage: "info.circle").labelStyle(.iconOnly)
         }
         .accessibilityIdentifier("magpie.plugins.help")
       }
-      ToolbarItem(placement: .topBarTrailing) {
+      ToolbarItem(placement: .navigationBarTrailing) {
         Button(action: openImporter) {
           if model.isImportingLocalPlugin {
             ProgressView()

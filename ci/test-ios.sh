@@ -17,8 +17,8 @@ def pick(major: int) -> tuple[str, int]:
     if not match or int(match[1]) != major:
       continue
     minor: int = int(match[2])
-    preferred: bool = minor == {26: 2, 18: 5, 17: 0, 16: 0}[major]
-    models: tuple[str,...] = ('iPhone 14 Pro', 'iPhone 14') if major == 16 else ('iPhone 15 Pro',) if major == 17 else ('iPhone 17 Pro', 'iPhone 16 Pro')
+    preferred: bool = minor == {26: 2, 18: 5, 17: 0, 16: 0, 15: 0}[major]
+    models: tuple[str, ...] = {15: ('iPhone 13 Pro', 'iPhone 13'), 16: ('iPhone 14 Pro', 'iPhone 14'), 17: ('iPhone 15 Pro',)}.get(major, ('iPhone 17 Pro', 'iPhone 16 Pro'))
     for item in items:
       name: str = item.get('name', '')
       if item.get('isAvailable') and name.startswith('iPhone'):
@@ -28,7 +28,7 @@ def pick(major: int) -> tuple[str, int]:
 main, _ = pick(26)
 if not main:
   raise SystemExit('An available iOS 26 iPhone simulator is required')
-for major, label in ((18, 'legacy'), (17, 'legacy17'), (16, 'legacy16')):
+for major, label in ((18, 'legacy'), (17, 'legacy17'), (16, 'legacy16'), (15, 'legacy15')):
   device, minor = pick(major)
   Path(f'build/full/tests/{label}-id').write_text(device)
   Path(f'build/full/tests/{label}-minor').write_text(str(minor))
@@ -69,7 +69,7 @@ record_legacy_status() {
 }
 
 active_id="$SIMULATOR_ID"
-for major in 18 17 16; do
+for major in 18 17 16 15; do
   label=legacy
   bundle=Legacy
   cases=(
@@ -83,14 +83,24 @@ for major in 18 17 16; do
     bundle="Legacy$major"
     cases+=(-only-testing:MagpieUITests/NativeSmokeTests/testLocalCoreStartsAndRealWebUIResponds)
   fi
-  if [[ "$major" == 16 ]]; then
+  if [[ "$major" -le 16 ]]; then
     cases+=(-only-testing:MagpieUITests/NativeSmokeTests/testPageMenuWebNavigationBackAndReload)
+  fi
+  if [[ "$major" == 15 ]]; then
+    cases+=(
+      -only-testing:MagpieUITests/NativeSmokeTests/testSettingsDestinationsAreAccessibleOffline
+      -only-testing:MagpieUITests/NativeSmokeTests/testCompactPluginWebTabsAndReturnToProviders
+      -only-testing:MagpieUITests/NativeSmokeTests/testMobileLibraryExposesAllFifteenSections
+      -only-testing:MagpieTests/NativeRecoveryTests/testAutomaticRebuildBudgetSurvivesReplacementAndRapidCrashes
+    )
   fi
   report="build/full/tests/$label"
   legacy_id="$(cat "$report-id")"
   minor="$(cat "$report-minor")"
   if [[ -z "$legacy_id" ]]; then
-    if [[ "$major" == 18 ]]; then echo "iOS 18 regression runtime required" >&2; exit 1; fi
+    if [[ "$major" == 18 || ( "$major" == 15 && "${REQUIRE_IOS15_RUNTIME:-0}" == 1 ) ]]; then
+      echo "iOS $major regression runtime required" >&2; exit 1
+    fi
     record_legacy_status "::warning::No available iOS $major iPhone simulator. iOS $major is untested."
     printf '{"platform":"iOS %s","status":"untested","reason":"no available iPhone simulator"}\n' "$major" > "$report.json"
     continue
@@ -98,8 +108,8 @@ for major in 18 17 16; do
   if [[ "$major" == 17 && "$minor" -ge 4 ]]; then
     record_legacy_status "::warning::Only iOS 17.4 or later is available. iOS 17.0-17.3 remains untested."
   fi
-  if [[ "$major" == 16 && "$minor" -gt 0 ]]; then
-    record_legacy_status "::warning::Lowest installed iOS 16 runtime is 16.$minor. iOS 16.0 remains untested."
+  if [[ "$major" -le 16 && "$minor" -gt 0 ]]; then
+    record_legacy_status "::warning::Lowest installed iOS $major runtime is $major.$minor. iOS $major.0 remains untested."
   fi
   echo "Running iOS $major.$minor simulator smoke tests on $(uname -m)"
   xcrun simctl shutdown "$active_id"

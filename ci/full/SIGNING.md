@@ -1,11 +1,12 @@
 # Unsigned CI and local certificate signing
 
-The independent workflow is `.github/workflows/ios-full.yml`. It does not modify
-or replace the existing workflows, `project.yml`, or repository README.
+The full workflow is `.github/workflows/ios-full.yml`. It builds `MagpieFull`,
+not the independent lightweight app defined by `project.yml`.
 
 ## Build and artifacts
 
-- Relevant pushes on `port/upstream-ios-20261212` build unsigned IPAs.
+- Relevant pushes on `port/upstream-ios-20261212` or `compat/ios15-full` build unsigned IPAs.
+- If using a fork, enable GitHub Actions in the fork before pushing the branch.
 - Manual dispatch accepts `bundle_id`, defaulting to `com.magpie.client`.
 - Pushes use `com.magpie.client`. For another certificate/profile bundle ID,
   manually dispatch with that identifier; it is validated as a reverse-DNS string.
@@ -32,13 +33,15 @@ or replace the existing workflows, `project.yml`, or repository README.
   Scheme: `MagpieFull`; app target: `Magpie`; product: `Magpie.app`;
   unit test target: `MagpieTests`; UI test target: `MagpieUITests`.
 - Xcode is fixed to `/Applications/Xcode_26.3.app/Contents/Developer` on `macos-15`,
-  providing iOS 26 SDK support while the project still deploys to iOS 16.
+  providing iOS 26 SDK support while the project still deploys to iOS 15.0.
   Missing Xcode fails instead of silently falling back to an older SDK.
 - The exact Go version comes from the pinned upstream `go.mod`.
   `GOTOOLCHAIN=local` prevents automatic toolchain substitution.
 - Actions are pinned to full commit SHAs; no checkout credential is persisted.
 - `bash ci/test-ios.sh` is the main implementation's simulator test gate.
-  Failure blocks unsigned packaging and upload.
+  Failure blocks unsigned packaging and upload. If no iOS 15 simulator is installed,
+  `legacy15.json` explicitly reports `untested`; `REQUIRE_IOS15_RUNTIME=1` makes absence a failure.
+  `python3 ci/full/deployment.py <ipa>` independently checks both executables and plists.
 
 ## Local signing
 
@@ -46,12 +49,13 @@ or replace the existing workflows, `project.yml`, or repository README.
    when dispatching. The App ID Prefix is not necessarily the Apple Team ID.
 2. Download the unsigned IPA and verify its SHA-256 against `SHA256SUMS`.
 3. Use your trusted local signing tool with your own PKCS#12 certificate/private
-   key, its password, and the matching Apple provisioning profile. Keep them local.
+   key, its password, and matching Apple provisioning profiles. Keep them local.
 4. Development and Ad Hoc profiles normally require your device to be registered.
    An Enterprise profile must legitimately authorize your organization's use.
    App Store profiles are not intended for directly sideloading an IPA.
-5. The current Full project has only the main app, so no share-extension profile
-   or App Group is required. Any future extension requires its own matching profile.
+5. Sign both the app and embedded `MagpieShare.appex` (bundle identifier `${bundle_id}.share`).
+   Both profiles need the same App Group (`group.com.magpie.client` by default) for the share inbox.
+   A custom bundle ID alone does not change that App Group.
 6. Install the locally signed IPA using a supported installer. Developer Mode and
    device trust may be required depending on signing type and installation method.
 

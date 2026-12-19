@@ -15,7 +15,7 @@ struct LogsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigation {
             Group {
                 if filteredLogs.isEmpty {
                     EmptyStateView(systemImage: "doc.text.magnifyingglass", title: "No matching logs", message: "Request activity will appear here when Magpie handles traffic.")
@@ -24,14 +24,14 @@ struct LogsView: View {
                         LogRow(log: log)
                             .listRowBackground(Color.clear)
                     }
-                    .scrollContentBackground(.hidden)
+                    .magpieListBackgroundHidden()
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Logs")
             .searchable(text: $search, prompt: "Path, method, provider")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Text("\(runtime.logs.count)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)

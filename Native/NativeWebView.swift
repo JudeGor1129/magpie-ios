@@ -43,7 +43,7 @@ struct NativeWebScreen: View {
   }
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       ZStack {
         NativePalette.background.ignoresSafeArea()
         if !session.showsWeb {
@@ -77,7 +77,7 @@ struct NativeWebScreen: View {
               ProgressView()
               Text("正在启动 Magpie")
             } else {
-              Label("Magpie", systemImage: "bird")
+              Label("Magpie", systemImage: NativePalette.appSymbol)
             }
           } description: {
             Text(session.pageMessage)
@@ -101,8 +101,7 @@ struct NativeWebScreen: View {
           reloadTool
         }
       }
-      .toolbar(immersive ? .hidden : .automatic, for: .navigationBar)
-      .toolbar(immersive ? .hidden : NativeWebViewport.tabVisibility, for: .tabBar)
+      .magpieWebBars(immersive: immersive)
       .overlay(alignment: .topTrailing) {
         if immersive {
           Button {
@@ -120,7 +119,7 @@ struct NativeWebScreen: View {
         }
       }
       .sheet(isPresented: $showingContinuation) {
-        NavigationStack {
+        MagpieNavigation {
           Form {
             Toggle("后台继续处理", isOn: $model.backgroundGraceEnabled)
             NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
@@ -135,14 +134,12 @@ struct NativeWebScreen: View {
           }
         }
         .magpieSheet()
-        .presentationDragIndicator(.visible)
-        .presentationDetents([.medium, .large])
+        .magpieSheetSize(.mediumAndLarge, grabber: true)
       }
       .sheet(isPresented: $showingBrowser) {
         NativeBrowserStartScreen()
           .magpieSheet()
-          .presentationDetents([.large])
-          .presentationDragIndicator(.visible)
+          .magpieSheetSize(.large, grabber: true)
       }
       .sheet(isPresented: $showingUsage, onDismiss: {
         if openDetailedUsage {
@@ -155,8 +152,7 @@ struct NativeWebScreen: View {
           showingUsage = false
         })
         .magpieSheet()
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .magpieSheetSize(.mediumAndLarge, grabber: true)
       }
     }
     .accessibilityIdentifier("magpie.web")
@@ -169,7 +165,7 @@ struct NativeWebScreen: View {
           .font(.headline)
           .lineLimit(1)
           .minimumScaleFactor(0.8)
-          .contentTransition(.opacity)
+          .magpieTitleTransition()
           .animation(navigationAnimation, value: pageTitle)
           .accessibilityIdentifier("magpie.web.pageTitle")
           .accessibilityAddTraits(.isHeader)
@@ -198,7 +194,7 @@ struct NativeWebScreen: View {
   }
 
   private var reloadTool: some ToolbarContent {
-    ToolbarItem(placement: .topBarTrailing) {
+    ToolbarItem(placement: .navigationBarTrailing) {
       Button {
         session.reloadPage()
       } label: {
@@ -220,7 +216,7 @@ struct NativeWebScreen: View {
   }
 
   private var instanceMenu: some ToolbarContent {
-    ToolbarItem(placement: .topBarLeading) {
+    ToolbarItem(placement: .navigationBarLeading) {
       Menu {
         if session.pageIsRemote || !model.remoteConnections.isEmpty || hasPageFailure {
           Menu {
@@ -918,12 +914,15 @@ struct NativeMagpieWebView: UIViewRepresentable {
     }
 
     private func presentMessage(title: String, message: String, buttons: [(String, UIAlertAction.Style)], completion: @escaping (Int) -> Void) {
-      guard canPresent else { completion(0); return }
+      guard canPresent, let presenter = topViewController(), !presenter.isBeingDismissed else {
+        completion(0)
+        return
+      }
       let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
       for (index, item) in buttons.enumerated() {
         alert.addAction(UIAlertAction(title: item.0, style: item.1) { _ in completion(index) })
       }
-      topViewController()?.present(alert, animated: true)
+      presenter.present(alert, animated: true)
     }
 
     private func requestCapturePermission(type: WKMediaCaptureType, completion: @escaping (Bool) -> Void) {

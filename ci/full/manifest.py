@@ -4,38 +4,16 @@ import hashlib
 import json
 import os
 import plistlib
-import struct
 import re
 import subprocess
 import sys
 import zipfile
 
+from deployment import MINIMUM_IOS, check_deployment
+
 
 def command(*args: str) -> str:
   return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
-
-
-def check_deployment(archive: zipfile.ZipFile, path: str, info: dict[str, Any]) -> None:
-  if info.get('MinimumOSVersion') != '16.0':
-    raise SystemExit(f'Unexpected deployment target in {path}')
-  with archive.open(path) as binary:
-    header: bytes = binary.read(32)
-    magic, cpu, _, _, count, size = struct.unpack_from('<6I', header)
-    if magic != 0xfeedfacf or cpu != 0x0100000c or size > 4 << 20:
-      raise SystemExit(f'Expected a thin arm64 binary in {path}')
-    commands: bytes = binary.read(size)
-    offset: int = 0
-    for _ in range(count):
-      cmd, length = struct.unpack_from('<II', commands, offset)
-      if length < 8 or offset + length > len(commands):
-        raise SystemExit(f'Malformed load command in {path}')
-      if cmd == 0x32 and length >= 24:
-        platform, minimum = struct.unpack_from('<II', commands, offset + 8)
-        if platform == 2 and minimum == 16 << 16:
-          return
-        break
-      offset += length
-  raise SystemExit(f'Missing iOS 16.0 device target in {path}')
 
 
 def main() -> None:
@@ -98,8 +76,8 @@ def main() -> None:
   sha: str = hashlib.sha256(ipa.read_bytes()).hexdigest()
   manifest: dict[str, Any] = {
     'schema': 1,
-    'minimum_ios': '16.0',
-    'legacy_runtimes': [json.loads(Path(f'build/full/tests/{name}.json').read_text()) for name in ('legacy16','legacy17','legacy')],
+    'minimum_ios': MINIMUM_IOS,
+    'legacy_runtimes': [json.loads(Path(f'build/full/tests/{name}.json').read_text()) for name in ('legacy15', 'legacy16', 'legacy17', 'legacy')],
     'app': 'Magpie',
     'share_extension': {'bundle_id': extension['CFBundleIdentifier'], 'embedded': True},
     'bundle_id': app['CFBundleIdentifier'],

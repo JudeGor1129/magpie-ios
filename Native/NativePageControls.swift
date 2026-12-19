@@ -289,6 +289,7 @@ final class NativePageControls: ObservableObject {
         body.web.window footer.foot #status.status.err { border-inline-start: 4px solid var(--red, #c43e3e); }
         body.web.window footer.foot #status.status.warn { border-inline-start: 4px solid var(--amber, #bc7321); }
         body.web.window footer.foot #status.status.ok { border-inline-start: 4px solid var(--green, #189a58); }
+        body.web.window footer.foot #status.status .status-act { pointer-events: auto; }
         body.web.window footer.foot #status.status:has(.status-act) { pointer-events: auto; }
         body.web.window .signlink code { -webkit-user-select: text; user-select: text; }
         body.web.window .signlink code.magpie-select-link {

@@ -207,7 +207,7 @@ struct NativeUsageSummary: View {
   }
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       List {
         Picker("周期", selection: $period) {
           ForEach(NativeUsagePeriod.allCases, id: \.self) { (item: NativeUsagePeriod) in
@@ -291,7 +291,7 @@ struct NativeUsageSummary: View {
         metric("缓存写入", value.cacheWrite, "magpie.usage.write")
       }
       if let rate: Double = value.hitRate {
-        LabeledContent("缓存命中率", value: rate.formatted(.percent.precision(.fractionLength(0...2))))
+        MagpieLabeledRow("缓存命中率", value: rate.formatted(.percent.precision(.fractionLength(0...2))))
       }
     }
     .listRowBackground(NativePalette.card)

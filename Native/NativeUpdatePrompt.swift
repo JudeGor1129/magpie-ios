@@ -71,7 +71,7 @@ private struct NativeUpdatePromptModifier: ViewModifier {
       }
       .task(id: waitingID) { await presentWhenAvailable() }
       .sheet(item: selection) { item in
-        NavigationStack {
+        MagpieNavigation {
           NativeUpdateDetail(release: item.release) { choice in
             center.dismiss(item, choice: choice)
           }
@@ -83,8 +83,7 @@ private struct NativeUpdatePromptModifier: ViewModifier {
         }
         .tint(.indigo)
         .magpieSheet()
-        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium, .large])
-        .presentationDragIndicator(.visible)
+        .magpieSheetSize(textSize.isAccessibilitySize ? .large : .mediumAndLarge, grabber: true)
         .onAppear {
           if candidate == item.id { appeared = item.id }
         }

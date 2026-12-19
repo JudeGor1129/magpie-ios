@@ -1,5 +1,17 @@
+import Darwin
 import SwiftUI
 import WebKit
+
+// Monotonic and sleep-inclusive, matching ContinuousClock on the iOS 15 path.
+private enum NativeRecoveryClock {
+  private static let secondsPerTick: Double = {
+    var scale = mach_timebase_info_data_t()
+    mach_timebase_info(&scale)
+    return Double(scale.numer) / Double(scale.denom) / 1_000_000_000
+  }()
+
+  static var now: TimeInterval { Double(mach_continuous_time()) * secondsPerTick }
+}
 
 enum NativePageFailure: Equatable {
   case terminated, stalled, network, unresponsive, unauthorized, other
@@ -20,17 +32,17 @@ struct NativePageRecovery {
   enum Action: Equatable { case none, rebuild, probe }
   private(set) var failure: NativePageFailure?
   private var attempted = false
-  private var finished: ContinuousClock.Instant?
+  private var finished: TimeInterval?
 
-  mutating func fail(_ cause: NativePageFailure, at now: ContinuousClock.Instant = .now) {
-    if let finished, finished.duration(to: now) >= .seconds(30) { attempted = false }
+  mutating func fail(_ cause: NativePageFailure, at time: TimeInterval? = nil) {
+    if let finished, (time ?? NativeRecoveryClock.now) - finished >= 30 { attempted = false }
     finished = nil
     failure = cause
   }
 
-  mutating func finish(at now: ContinuousClock.Instant = .now) {
+  mutating func finish(at time: TimeInterval? = nil) {
     failure = nil
-    finished = now
+    finished = time ?? NativeRecoveryClock.now
   }
 
   mutating func retry(automatic: Bool) {
@@ -327,7 +339,7 @@ final class NativePageSession: ObservableObject {
     guard deadline == nil, recoveryAllowed, pageURL != nil, pageIsLoading else { return }
     let checkInterruptedLoad = resuming && retained?.isLoading == false
     deadline = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .seconds(checkInterruptedLoad ? 1 : 50))
+      try? await Task.sleep(nanoseconds: checkInterruptedLoad ? 1_000_000_000 : 50_000_000_000)
       guard !Task.isCancelled, let self, self.pageIsLoading, self.recoveryAllowed else { return }
       if checkInterruptedLoad, self.retained?.isLoading != false {
         self.deadline = nil

@@ -12,9 +12,13 @@ jobs:
       - name: Parse Swift sources
         run: |
           set -euo pipefail
-          swift_files=$(git ls-files 'MagpieApp/UI/*.swift' 'MagpieShare/*.swift')
-          test -n "$swift_files"
-          swiftc -parse $swift_files
+          full_sources=$(git ls-files 'Compatibility/*.swift' 'Native/*.swift')
+          lite_sources=$(git ls-files 'Compatibility/*.swift' 'MagpieApp/UI/*.swift' 'MagpieApp/Core/*.swift')
+          share_sources=$(git ls-files 'MagpieShare/*.swift')
+          test -n "$full_sources" && test -n "$lite_sources" && test -n "$share_sources"
+          swiftc -parse $full_sources
+          swiftc -parse $lite_sources
+          swiftc -parse $share_sources
       - name: Validate project and property lists
         run: |
           python3 - <<'PY'

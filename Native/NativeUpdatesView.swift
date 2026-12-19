@@ -8,7 +8,7 @@ struct NativeUpdatesView: View {
   var body: some View {
     Form {
       Section {
-        LabeledContent("当前版本", value: center.currentVersion.isEmpty ? "未知" : center.currentVersion)
+        MagpieLabeledRow("当前版本", value: center.currentVersion.isEmpty ? "未知" : center.currentVersion)
         Toggle("自动检查更新", isOn: Binding(get: { center.automatic }, set: { center.setAutomatic($0) }))
           .disabled(center.isUITest)
           .accessibilityIdentifier("magpie.updates.automatic")

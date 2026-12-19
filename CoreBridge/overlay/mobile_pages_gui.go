@@ -185,6 +185,15 @@ const path={join:(...xs)=>xs.join('/').replace(/\/+/g,'/'),dirname:x=>x.slice(0,
 path.resolve=path.join
 function read(p){if(!files.has(p))throw Object.assign(Error('Missing file'),{code:'ENOENT'});return files.get(p)}
 const fs={mkdir:async()=>{},readdir:async p=>Array.from(files.keys()).filter(x=>x.startsWith(p+'/')).map(x=>x.slice(p.length+1)),readFile:async(p,t)=>t?read(p).toString():read(p),writeFile:async(p,v)=>files.set(p,Buffer.from(v)),rename:async(a,b)=>{files.set(b,read(a));files.delete(a)},access:async p=>read(p),stat:async p=>({size:read(p).length,mtimeMs:Date.now()}),unlink:async p=>files.delete(p),rm:async p=>files.delete(p),utimes:async()=>{}}
+// Safari 15.0-15.3 have getRandomValues but not randomUUID.
+const pageUUID=()=>{
+ if(typeof crypto.randomUUID==='function')return crypto.randomUUID()
+ const bytes=rand(16)
+ bytes[6]=(bytes[6]&15)|64
+ bytes[8]=(bytes[8]&63)|128
+ const hex=bytes.toString('hex')
+ return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')
+}
 const identity=rand(32).toString('hex')
 const load=id=>{
  switch(id.replace(/^node:/,'')){
@@ -194,7 +203,7 @@ const load=id=>{
  case 'path':return path
  case 'util':return {stripVTControlCharacters:x=>x}
  case 'buffer':return {Buffer}
- case 'crypto':return {randomBytes:n=>{const b=rand(n);if(n===32&&!servers.size)serviceToken=b.toString('hex');return b},randomUUID:()=>crypto.randomUUID(),timingSafeEqual:(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]),createHmac:()=>({update:()=>({digest:()=>identity})})}
+ case 'crypto':return {randomBytes:n=>{const b=rand(n);if(n===32&&!servers.size)serviceToken=b.toString('hex');return b},randomUUID:pageUUID,timingSafeEqual:(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]),createHmac:()=>({update:()=>({digest:()=>identity})})}
  default:throw Error('不支持的页面模块: '+id)
  }
 }

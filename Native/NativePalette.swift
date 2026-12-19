@@ -5,6 +5,8 @@ import WebKit
 enum NativePalette {
   static let startingSymbol = symbol("arrow.trianglehead.2.clockwise", fallback: "arrow.triangle.2.circlepath")
   static let accountSymbol = symbol("person.2.crop.square.stack", fallback: "person.2")
+  static let appSymbol = symbol("bird", fallback: "bolt.horizontal.circle")
+  static let aboutSymbol = symbol("bird.fill", fallback: "bolt.horizontal.circle.fill")
 
   private static func symbol(_ name: String, fallback: String) -> String {
     UIImage(systemName: name) == nil ? fallback : name
@@ -45,7 +47,7 @@ enum NativePalette {
 extension View {
   func magpiePage() -> some View {
     self
-      .scrollContentBackground(.hidden)
+      .magpieListBackgroundHidden()
       .background(NativePalette.background.ignoresSafeArea())
   }
 
@@ -62,9 +64,12 @@ extension View {
   func magpieTabSurface() -> some View {
     if #available(iOS 26.0, *) {
       self
-    } else {
+    } else if #available(iOS 16.0, *) {
       self.toolbarBackground(NativePalette.background, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
+    } else {
+      // installTabDefaults() sets the standard and scroll-edge appearances.
+      self
     }
   }
 

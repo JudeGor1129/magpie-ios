@@ -1,12 +1,13 @@
 name: Mobile plugin regressions
 on:
   push:
-    branches: [port/upstream-ios-20261212]
+    branches: [port/upstream-ios-20261212, compat/ios15-full]
     paths:
       - 'CoreBridge/**'
       - 'UPSTREAM_SHA'
       - 'ci/full/catalog.mjs'
       - 'ci/full/test-plugins.sh'
+      - 'ci/full/test-webkit15.mjs'
       - '.github/workflows/mobile-plugins.yml'
   workflow_dispatch:
 permissions:

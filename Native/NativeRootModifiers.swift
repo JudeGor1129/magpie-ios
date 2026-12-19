@@ -65,7 +65,7 @@ struct NativeIncomingPluginModifier: ViewModifier {
     }), onDismiss: {
       model.incomingSheetDidDismiss()
     }) { plugin in
-      NavigationStack {
+      MagpieNavigation {
         List {
           Section("将导入本机 Magpie") {
             Label(plugin.fileName, systemImage: "puzzlepiece.extension")
@@ -91,8 +91,7 @@ struct NativeIncomingPluginModifier: ViewModifier {
         }
       }
       .magpieSheet()
-      .presentationDetents([.medium, .large])
-      .presentationDragIndicator(.visible)
+      .magpieSheetSize(.mediumAndLarge, grabber: true)
     }
   }
 }
@@ -123,7 +122,7 @@ struct NativeRootSheetsModifier: ViewModifier {
       .sheet(item: $shareItem) { item in
         NativeActivitySheet(items: [item.url])
           .magpieSheet()
-          .presentationDetents([.medium, .large])
+          .magpieSheetSize(.mediumAndLarge)
       }
       .sheet(item: $browserDestination) { item in
         NativeBrowserScreen(url: item.url)
@@ -141,8 +140,7 @@ struct NativeRootSheetsModifier: ViewModifier {
           model.cancelImport()
         }
         .magpieSheet()
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .magpieSheetSize(.mediumAndLarge, grabber: true)
       }
     }
   }
@@ -157,8 +155,7 @@ struct NativeRootSheetsModifier: ViewModifier {
           model.cancelRemoteSignInLink()
         }
         .magpieSheet()
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
+        .magpieSheetSize(.medium, grabber: true)
       }
     }
   }

@@ -2,10 +2,13 @@ name: iOS Full unsigned (pinned Go core)
 
 on:
   push:
-    branches: [port/upstream-ios-20261212]
+    branches: [port/upstream-ios-20261212, compat/ios15-full]
     paths:
       - 'CoreBridge/**'
       - 'Native/**'
+      - 'Compatibility/**'
+      - 'MagpieShare/**'
+      - 'MagpieApp/MagpieApp.entitlements'
       - 'Tests/**'
       - 'MagpieApp/Assets.xcassets/**'
       - 'UPSTREAM_SHA'
@@ -53,6 +56,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Test device deployment validation
+        run: python3 -m unittest discover -s ci/full -p test_deployment.py -v
       - name: Validate bundle ID and fetch the locked upstream revision
         run: bash ci/full/prepare.sh source
       - name: Install the upstream's exact Go toolchain
@@ -97,6 +102,7 @@ jobs:
             build/full/tests/legacy.json
             build/full/tests/legacy17.json
             build/full/tests/legacy16.json
+            build/full/tests/legacy15.json
             build/full/tests/bench-catalog.json
             build/full/tests/bench-mobile.json
             build/full/tests/bench-mobile.log

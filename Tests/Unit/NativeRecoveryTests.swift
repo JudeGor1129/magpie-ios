@@ -89,22 +89,22 @@ final class NativeRecoveryTests: XCTestCase {
 
   func testAutomaticRebuildBudgetSurvivesReplacementAndRapidCrashes() {
     var state = NativePageRecovery()
-    let start = ContinuousClock.now
+    let start: TimeInterval = 100
     state.fail(.terminated, at: start)
     XCTAssertEqual(state.action(active: false, local: true, resuming: true), .none)
     XCTAssertEqual(state.action(active: true, local: true, resuming: true), .rebuild)
     state.retry(automatic: true)
     state.finish(at: start)
-    state.fail(.terminated, at: start.advanced(by: .seconds(1)))
+    state.fail(.terminated, at: start + 1)
     XCTAssertEqual(state.action(active: true, local: true, resuming: true), .none)
-    state.fail(.stalled, at: start.advanced(by: .seconds(60)))
+    state.fail(.stalled, at: start + 60)
     XCTAssertEqual(state.action(active: true, local: true, resuming: true), .none)
     state.retry(automatic: false)
     state.fail(.stalled)
     XCTAssertEqual(state.action(active: true, local: false, resuming: false), .rebuild)
     state.retry(automatic: true)
     state.finish(at: start)
-    state.fail(.terminated, at: start.advanced(by: .seconds(60)))
+    state.fail(.terminated, at: start + 60)
     XCTAssertEqual(state.action(active: true, local: false, resuming: true), .rebuild)
   }
 

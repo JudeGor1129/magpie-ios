@@ -61,6 +61,7 @@ body.side-nav #view-library.ios-library .lib-tabs:not(.sub-as-menu) { display: f
 .ios-library :is(.lib-tabs, .sub-menu, .ios-tool),
 .ios-library-dialog.editor,
 .ios-run {
+  background: var(--card);
   background: color-mix(in srgb, var(--card) 83%, transparent);
   -webkit-backdrop-filter: blur(22px) saturate(1.5);
   backdrop-filter: blur(22px) saturate(1.5);
@@ -69,6 +70,7 @@ body.side-nav #view-library.ios-library .lib-tabs:not(.sub-as-menu) { display: f
 }
 .ios-library-dialog.editor {
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
   max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -102,6 +104,7 @@ body.side-nav #view-library.ios-library .lib-tabs:not(.sub-as-menu) { display: f
 .ios-run[open] > :not(summary) { display: block; margin: 8px 0 0; }
 .ios-run[open] pre:empty { display: none; }
 .ios-run pre, .ios-import-sheet pre {
+  max-height: 34vh;
   max-height: 34dvh;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

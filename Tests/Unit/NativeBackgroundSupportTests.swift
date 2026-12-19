@@ -89,7 +89,7 @@ final class NativeBackgroundSupportTests: XCTestCase {
     probe.state = .authorizedAlways
     support.locationManagerDidChangeAuthorization(probe)
     for _ in 0..<50 where !probe.updates {
-      try await Task.sleep(for: .milliseconds(10))
+      try await Task.sleep(nanoseconds: 10_000_000)
     }
     XCTAssertTrue(probe.updates)
     XCTAssertTrue(probe.allowsBackgroundLocationUpdates)

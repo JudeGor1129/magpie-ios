@@ -12,7 +12,7 @@ struct NativeConnectionsScreen: View {
   }
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       List {
         Section {
           if model.remoteConnections.isEmpty {
@@ -51,7 +51,7 @@ struct NativeConnectionsScreen: View {
       .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "名称或地址")
       .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItem(placement: .navigationBarTrailing) {
           Button {
             showingEditor = true
           } label: {
@@ -63,8 +63,7 @@ struct NativeConnectionsScreen: View {
       .sheet(isPresented: $showingEditor) {
         NativeConnectionEditor(model: model)
           .magpieSheet()
-          .presentationDetents([.medium, .large])
-          .presentationDragIndicator(.visible)
+          .magpieSheetSize(.mediumAndLarge, grabber: true)
       }
       .confirmationDialog("确定移除此远程实例？", isPresented: deleteDialogBinding, titleVisibility: .visible) {
         Button("移除", role: .destructive) {
@@ -182,7 +181,7 @@ private struct NativeConnectionEditor: View {
   @State private var showingError = false
 
   var body: some View {
-    NavigationStack {
+    MagpieNavigation {
       Form {
         Section("实例") {
           TextField("连接名称", text: $name)

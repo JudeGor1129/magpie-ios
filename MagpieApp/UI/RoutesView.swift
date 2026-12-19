@@ -5,7 +5,7 @@ struct RoutesView: View {
     @State private var showingAdd = false
 
     var body: some View {
-        NavigationStack {
+        MagpieNavigation {
             List {
                 Section {
                     ForEach(runtime.routeGroups) { route in
@@ -25,11 +25,11 @@ struct RoutesView: View {
                     Text("Routes are evaluated from top to bottom by the runtime.")
                 }
             }
-            .scrollContentBackground(.hidden)
+            .magpieListBackgroundHidden()
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Routes")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         addRoute()
                     } label: {

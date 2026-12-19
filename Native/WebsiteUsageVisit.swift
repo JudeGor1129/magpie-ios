@@ -108,7 +108,7 @@ final class WebsiteUsageVisit: UIViewController, WKNavigationDelegate {
     load()
     defer { browser.stopLoading() }
     for _ in 0..<36 {
-      try? await Task.sleep(for: .milliseconds(400))
+      try? await Task.sleep(nanoseconds: 400_000_000)
       if Task.isCancelled { return ("REMOVED",nil) }
       if let problem { return (problem,nil) }
       if let data = await capture() { return (data.conflict ? "MISMATCH" : "", data) }
@@ -125,7 +125,7 @@ final class WebsiteUsageVisit: UIViewController, WKNavigationDelegate {
       presenter.present(navigation, animated: true)
       load()
       expiry = Task { [weak self] in
-        try? await Task.sleep(for: .seconds(265))
+        try? await Task.sleep(nanoseconds: 265_000_000_000)
         if !Task.isCancelled { self?.end(nil) }
       }
     }

@@ -62,11 +62,13 @@ struct NativeUnavailableView<Heading: View, Detail: View, Actions: View>: View {
   var body: some View {
     if #available(iOS 17.0, *) {
       ContentUnavailableView { heading } description: { description } actions: { actions }
-    } else {
+    } else if #available(iOS 16.0, *) {
       ViewThatFits(in: .vertical) {
         fallback.fixedSize(horizontal: false, vertical: true)
         ScrollView { fallback }
       }
+    } else {
+      fallback
     }
   }
 

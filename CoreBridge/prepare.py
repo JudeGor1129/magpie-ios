@@ -148,6 +148,10 @@ def prepare(source: Path | None) -> None:
   install_proxy(DESTINATION)
   install_legacy(DESTINATION)
   app_script: str = "internal/gui/assets/app.js"
+  replace(app_script, '  const dialog = el("dialog", "action-confirm");', '''  const dialog = el("dialog", "action-confirm");
+  if (typeof dialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(title + "\\n\\n" + message));
+  }''')
   replace(app_script, '  if (await copyQuietly(text) || copyByCommand(text)) return done();', """  const login = !!btn?.closest?.('.signlink');
   if (btn && navigator.userActivation?.isActive !== false) {
     if (navigator.clipboard?.writeText) {
