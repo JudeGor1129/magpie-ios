@@ -154,8 +154,9 @@ final class NativeHostModel: ObservableObject {
     }
   }
   @Published private(set) var localURL: URL?
-  let home: NativePageSession = NativePageSession(plugins: false)
-  let plugins: NativePageSession = NativePageSession(plugins: true)
+  private let pageStores: NativePageDataStores
+  let home: NativePageSession
+  let plugins: NativePageSession
   @Published private(set) var pluginImportRevision: Int = 0
   var pageDataStoreIdentifier: UUID? { home.pageDataStoreIdentifier }
   @Published private(set) var pageTheme: NativePageTheme = .system
@@ -248,6 +249,10 @@ final class NativeHostModel: ObservableObject {
   private var backgroundAttemptedThisActivation = false
 
   init() {
+    let stores = NativePageDataStores()
+    pageStores = stores
+    home = NativePageSession(plugins: false, stores: stores)
+    plugins = NativePageSession(plugins: true, stores: stores)
     let environment: [String: String] = ProcessInfo.processInfo.environment
     let testing: Bool = environment["MAGPIE_UI_TEST"] != nil
     isUITest = testing
@@ -548,7 +553,8 @@ final class NativeHostModel: ObservableObject {
     selectedDocumentURL = url
   }
 
-  func saveRemoteConnection(name: String, endpoint: String, webKey: String, gatewayKey: String) throws {
+  @discardableResult
+  func saveRemoteConnection(name: String, endpoint: String, webKey: String, gatewayKey: String) throws -> NativeConnection {
     guard !isUITest else { throw NativeConnectionError.testMode }
     let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanName.isEmpty else { throw NativeConnectionError.invalidName }
@@ -569,7 +575,16 @@ final class NativeHostModel: ObservableObject {
     let cleanGatewayKey = gatewayKey.trimmingCharacters(in: .whitespacesAndNewlines)
     if !cleanWebKey.isEmpty {
       guard NativeEndpointPolicy.isValidWebKey(cleanWebKey) else { throw NativeConnectionError.invalidURL }
+      let resetTemporarySession: Bool
+      if #unavailable(iOS 17.0), existing != nil {
+        resetTemporarySession = credentialVault.read(for: record.id, kind: .webUI) != cleanWebKey
+      } else {
+        resetTemporarySession = false
+      }
       try credentialVault.write(cleanWebKey, for: record.id, kind: .webUI)
+      if resetTemporarySession {
+        closeRemotePages(for: record.id, message: "Web 管理密钥已更新，请重新打开远程实例。")
+      }
     }
     if !cleanGatewayKey.isEmpty {
       try credentialVault.write(cleanGatewayKey, for: record.id, kind: .gatewayAPI)
@@ -586,6 +601,7 @@ final class NativeHostModel: ObservableObject {
       throw NativeConnectionError.invalidResponse
     }
     remoteConnections = updated.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    return record
   }
 
   func removeRemoteConnection(_ connection: NativeConnection) {
@@ -597,12 +613,17 @@ final class NativeHostModel: ObservableObject {
       credentialVault.delete(for: connection.id, kind: .gatewayAPI)
       remoteStatuses[connection.id] = nil
       remoteConnections = updated
-      for page in [home, plugins] where page.pageDataStoreIdentifier == connection.id {
-        page.begin(nil, message: "该连接已移除。")
-        if localState == .running { page.openLocalView(page.isPlugin ? "plugins" : "providers") }
-      }
+      closeRemotePages(for: connection.id, message: "该连接已移除。")
     } catch {
       notice = "无法移除此连接。"
+    }
+  }
+
+  private func closeRemotePages(for id: UUID, message: String) {
+    pageStores.removeTemporaryStore(for: id)
+    for page in [home, plugins] where page.pageDataStoreIdentifier == id {
+      page.begin(nil, message: message)
+      if localState == .running { page.openLocalView(page.isPlugin ? "plugins" : "providers") }
     }
   }
 
@@ -634,7 +655,7 @@ final class NativeHostModel: ObservableObject {
 
   @discardableResult
   func openRemote(_ connection: NativeConnection, requestedView: String? = nil) -> Bool {
-    guard !isUITest, let endpoint = URL(string: connection.endpoint) else {
+    guard !isUITest, remoteConnections.contains(connection), let endpoint = URL(string: connection.endpoint) else {
       notice = isUITest ? "UI 测试模式已关闭远程网络。" : "远程地址无效。"
       return false
     }
@@ -817,11 +838,7 @@ final class NativeHostModel: ObservableObject {
     pendingRemoteLink = nil
     defer { pendingSharedInboxFile = nil }
     do {
-      try saveRemoteConnection(name: preview.host, endpoint: preview.endpoint.absoluteString, webKey: preview.webKey, gatewayKey: "")
-      guard let connection = remoteConnections.first(where: { $0.endpoint == preview.endpoint.absoluteString }) else {
-        notice = "远程实例未能保存。"
-        return
-      }
+      let connection = try saveRemoteConnection(name: preview.host, endpoint: preview.endpoint.absoluteString, webKey: preview.webKey, gatewayKey: "")
       if openRemote(connection) { removePendingSharedInboxFile() }
     } catch {
       notice = error.localizedDescription

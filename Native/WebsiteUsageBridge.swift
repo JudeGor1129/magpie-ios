@@ -40,7 +40,7 @@ final class WebsiteUsageBridge: NSObject, WKScriptMessageHandlerWithReply {
   }
 
   func permissionMenu() {
-    guard let session, session.canPresent, !session.pageIsRemote, approvedPage != nil,
+    guard let session, session.canPresent, session.controls.catalogStatus != .unavailable, !session.pageIsRemote, approvedPage != nil,
           let root = session.retained?.window?.rootViewController, root.presentedViewController == nil else { return }
     let menu = UIAlertController(title: "ChatGPT 用量 1.1.0", message: "允许此原版插件在前台列出本机已启用的 ChatGPT 和 ChatGPT API 登录，并在你核对官网账号及工作区后读取额度。不会提供登录凭据。撤销将关闭本页的独立官网会话。", preferredStyle: .alert)
     let page = approvedPage
@@ -74,7 +74,7 @@ final class WebsiteUsageBridge: NSObject, WKScriptMessageHandlerWithReply {
 
   private func active(_ view: WKWebView, page: String, ticket: UUID) async -> Bool {
     guard let session, session.canPresent, session.host?.sceneIsActive == true,
-          !session.pageIsRemote, session.retained === view, view.window != nil,
+          !session.pageIsRemote, session.controls.catalogStatus != .unavailable, session.owns(view), view.window != nil,
           let host = session.host, host.localState == .running, let base = host.localURL,
           Self.local(view.url, base), ticket == revision else { return false }
     let source = """
@@ -83,7 +83,7 @@ final class WebsiteUsageBridge: NSObject, WKScriptMessageHandlerWithReply {
       return frames.length === 1 && frames[0].sandbox.length === 1 && frames[0].sandbox.contains('allow-scripts') && frames[0].getClientRects().length > 0 && new URL(frames[0].src).origin === location.origin && new URL(frames[0].src).pathname === path
       """
     let result = try? await view.magpieScript(source, arguments: ["path": page])
-    return result as? Bool == true && ticket == revision && session.canPresent && session.retained === view && Self.local(view.url, base)
+    return result as? Bool == true && ticket == revision && session.canPresent && session.owns(view) && Self.local(view.url, base)
   }
 
   static func local(_ url: URL?, _ base: URL) -> Bool {
@@ -94,7 +94,7 @@ final class WebsiteUsageBridge: NSObject, WKScriptMessageHandlerWithReply {
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
     let denied: [String: Any] = ["v":2,"error":"DENIED","accounts":[String]()]
     guard message.name == Self.channel, message.frameInfo.isMainFrame, let view = message.webView,
-          let session, !session.pageIsRemote, view === session.retained, let base = session.host?.localURL,
+          let session, !session.pageIsRemote, session.owns(view), let base = session.host?.localURL,
           Self.local(message.frameInfo.request.url, base), Self.local(view.url, base),
           let body = message.body as? [String: Any], let page = body["page"] as? String,
           page.utf8.count < 128, !page.contains("\0"), let request = body["request"] as? [String: Any],

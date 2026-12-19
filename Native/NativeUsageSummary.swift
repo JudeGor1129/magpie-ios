@@ -170,6 +170,7 @@ struct NativeUsageSummary: View {
     let endpoint: NativeUsageEndpoint
     let store: UUID?
     let web: ObjectIdentifier
+    let document: UUID
     let revision: Int
     let period: NativeUsagePeriod
     let zone: String
@@ -177,13 +178,13 @@ struct NativeUsageSummary: View {
 
   private var request: Request? {
     guard phase == .active, model.appActivity == .foreground, !session.pageIsLoading,
+          let document = session.documentID, controls === session.controls,
           let web: WKWebView = controls.webView, !web.isLoading,
           let endpoint: NativeUsageEndpoint = NativeUsageEndpoint(session.pageURL),
           endpoint == NativeUsageEndpoint(web.url),
-          web.configuration.websiteDataStore.identifier == (session.pageDataStoreIdentifier ?? WKWebsiteDataStore.default().identifier),
-          session.pageIsRemote == (session.pageDataStoreIdentifier != nil) else { return nil }
+          session.owns(web) else { return nil }
     return Request(endpoint: endpoint, store: session.pageDataStoreIdentifier, web: ObjectIdentifier(web),
-      revision: session.pageReloadRevision, period: period, zone: TimeZone.current.identifier)
+      document: document, revision: session.pageReloadRevision, period: period, zone: TimeZone.current.identifier)
   }
 
   private func load() async {
@@ -254,7 +255,7 @@ struct NativeUsageSummary: View {
   }
 
   private var failure: some View {
-    ContentUnavailableView {
+    NativeUnavailableView {
       Label("无法读取用量", systemImage: "exclamationmark.triangle")
     } description: {
       Text("请确认当前实例已连接并登录。")

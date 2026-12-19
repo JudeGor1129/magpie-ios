@@ -554,7 +554,7 @@ func fetchIOSGitHub(ctx context.Context, requestURL, accept string, limit int64)
 	}
 	request.Header.Set("Accept", accept)
 	request.Header.Set("User-Agent", "Magpie-iOS")
-	client := http.Client{Timeout: 90 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error {
+	client := http.Client{Transport: http.DefaultClient.Transport, Timeout: 90 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error {
 		if request.URL.Host != "api.github.com" && request.URL.Host != "codeload.github.com" && request.URL.Host != "github.com" {
 			return errors.New("GitHub package redirect host is not allowed")
 		}

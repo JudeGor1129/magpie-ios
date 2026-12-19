@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
@@ -11,18 +12,22 @@ import (
 	"github.com/yetone/magpie/internal/davsync"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
 
+var installNetwork sync.Once
+
 func initializeCore() error {
+	installNetwork.Do(netproxy.Install)
 	plugin.SetIOSNPMInstaller(installIOSMarketplacePlugin)
 	plugin.ResumeIOSWorkers()
 	settings.Migrate()
 	plugin.ServePages(true)
-	gateway.Version = "ios-47b14ccb35d2"
+	gateway.Version = iosCoreVersion
 	gateway.Serves = "web"
 	plugin.MagpieVersion = gateway.Version
 	if _, err := pluginrt.Settle(); err != nil {

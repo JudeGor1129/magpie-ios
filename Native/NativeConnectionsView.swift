@@ -16,9 +16,9 @@ struct NativeConnectionsScreen: View {
       List {
         Section {
           if model.remoteConnections.isEmpty {
-            ContentUnavailableView("没有远程实例", systemImage: "network", description: Text("添加 Magpie Web 管理地址。Web 管理密钥与网关 API 密钥分开保存。"))
+            NativeUnavailableView("没有远程实例", systemImage: "network", description: Text("添加 Magpie Web 管理地址。Web 管理密钥与网关 API 密钥分开保存。"))
           } else if results.isEmpty {
-            ContentUnavailableView.search(text: filter)
+            NativeUnavailableView.search(text: filter)
           } else {
             ForEach(results) { connection in
               connectionRow(connection)
@@ -136,7 +136,7 @@ struct NativeConnectionsScreen: View {
     case .stopped:
       return "pause.circle"
     case .starting:
-      return "arrow.trianglehead.2.clockwise"
+      return NativePalette.startingSymbol
     case .running:
       return "checkmark.circle.fill"
     case .stopping:

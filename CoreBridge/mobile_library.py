@@ -63,7 +63,7 @@ def apply(root: Path) -> None:
   after('      const found = serversIn(text);', '\n      if (phone.active() && found?.some((x) => !remote(x))) { e.preventDefault(); err.textContent = "请仅粘贴 HTTP 或 SSE 服务"; return; }')
   replace('    who.append(nm, healthEl(s.name));', '    who.append(nm, phone.active() && !remote(s) ? tag("桌面配置") : healthEl(s.name));')
   after('  function serverLine(s) {', '\n    if (phone.active()) return phone.address(s);')
-  after('  async function checkHealth(list, fresh, look, quiet) {', '\n    if (phone.active()) list = list.filter(remote);')
+  after('  async function checkHealth(list, fresh, look, quiet, ask) {', '\n    if (phone.active()) list = list.filter(remote);')
   replace('if (s.name === "magpie-browser" && !s.agents?.length)', 'if (!phone.active() && s.name === "magpie-browser" && !s.agents?.length)')
   replace('      m.custom = r.custom || null;', '      m.custom = phone.active() && r.custom && !remote(r.custom) ? null : r.custom || null;')
   replace('      m.items = r.items || [];', '      m.items = phone.active() && kind === "mcp" ? (r.items || []).filter(remote) : r.items || [];')

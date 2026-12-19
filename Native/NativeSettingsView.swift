@@ -35,7 +35,12 @@ struct NativeSettingsScreen: View {
             Text("默认关闭。手动开启后，服务运行期间持续使用相应资源，会增加耗电。iOS 仍可能暂停应用。")
               .font(.footnote).foregroundStyle(.secondary)
           }
-          NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+          if #available(iOS 26.0, *) {
+            NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+          } else {
+            Text("后台时间由系统决定。导入文件或保存设置时，请尽量保持应用在前台。")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
         }
         localProxy
         lanProxy
@@ -77,9 +82,13 @@ struct NativeSettingsScreen: View {
         }
 
         Section("隐私与兼容性") {
-          Label("远程页面使用 WKWebView 持久 Cookie 存储，不会获得原生 JavaScript 权限桥接。", systemImage: "hand.raised")
+          if #available(iOS 17.0, *) {
+            Label("每个远程实例单独持久保存 Cookie，远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
+          } else {
+            Label("每个远程实例单独在内存中保存 Cookie，重启 App 后清空。远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
+          }
           Label("服务地址保存在 App 沙盒中，远程密钥保存在钥匙串。", systemImage: "lock.shield")
-          Label("支持 iOS 17 及以上版本；原生界面使用简洁的系统背景与边框样式。", systemImage: "iphone")
+          Label("支持 iOS 16 及以上版本，原生界面使用简洁的系统背景与边框样式。", systemImage: "iphone")
         }
 
         if model.isUITest {
@@ -110,21 +119,21 @@ struct NativeSettingsScreen: View {
         model.refreshLocalGatewayInfo()
         if model.localState == .running && !model.isUITest { model.webShare.refresh() }
       }
-      .onChange(of: model.localState) { _, state in
+      .magpieOnChange(of: model.localState) { _, state in
         if state == .running && !model.isUITest { model.webShare.refresh() }
       }
-      .onChange(of: model.localGatewayInfo.host) { _, host in
+      .magpieOnChange(of: model.localGatewayInfo.host) { _, host in
         if info.addresses.contains(host) { selectedLANHost = host }
       }
-      .onChange(of: model.localGatewayInfo.port) { _, port in
+      .magpieOnChange(of: model.localGatewayInfo.port) { _, port in
         localGatewayPort = String(port)
       }
-      .onChange(of: model.localGatewayInfo.addresses) { _, addresses in
+      .magpieOnChange(of: model.localGatewayInfo.addresses) { _, addresses in
         if !addresses.contains(selectedLANHost) {
           selectedLANHost = addresses.first ?? ""
         }
       }
-      .onChange(of: model.appActivity) { _, activity in
+      .magpieOnChange(of: model.appActivity) { _, activity in
         if activity == .background { model.hideLocalGatewayAPIKey() }
       }
       .onDisappear {

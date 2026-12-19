@@ -64,9 +64,10 @@
 "Share" = "分享";
 "The document picker uses the iOS Files provider. Selecting a file does not import or modify Magpie configuration; use Share to pass it to another app." = "通过 iOS“文件”选择器选取文件。选取操作不会导入或修改 Magpie 配置；使用“分享”可将文件发送到其他 App。";
 "Privacy and compatibility" = "隐私与兼容性";
-"Remote pages use WKWebView's persistent cookie store and receive no native JavaScript bridge." = "远程页面使用 WKWebView 持久 Cookie 存储，不会获得原生 JavaScript 权限桥接。";
+"Each remote instance has a separate persistent cookie store. Remote pages have no privileged native bridge." = "每个远程实例单独持久保存 Cookie，远程页面无法使用原生权限桥接。";
+"Each remote instance has a separate in-memory cookie store that clears when the app restarts. Remote pages have no privileged native bridge." = "每个远程实例单独在内存中保存 Cookie，重启 App 后清空。远程页面无法使用原生权限桥接。";
 "Saved endpoints are stored in the app container. Remote keys are stored in Keychain." = "服务地址保存在 App 沙盒中，远程密钥保存在钥匙串。";
-"App is compatible with iOS 17+. Native surfaces use a simple system background and border." = "支持 iOS 17 及以上版本；原生界面使用简洁的系统背景与边框样式。";
+"App is compatible with iOS 16+. Native surfaces use a simple system background and border." = "支持 iOS 16 及以上版本，原生界面使用简洁的系统背景与边框样式。";
 "UI test isolation" = "UI 测试隔离";
 "MAGPIE_UI_TEST is active. A unique temporary data root is used and remote networking is disabled." = "当前处于 UI 测试模式，使用独立临时数据目录并关闭远程网络。";
 "Restart required" = "需要重启";

@@ -78,7 +78,7 @@ final class NativeGatewayContinuation: ObservableObject {
   func requestContinuation() {
     guard featureEnabled, isForeground, identifier == nil else { return }
     guard #available(iOS 26.0, *) else {
-      status = "此系统不支持持续处理；iOS 17–25 仅可尝试有限后台时间。"
+      status = "此系统仅支持有限的后台处理时间，具体时长由 iOS 决定。"
       return
     }
     guard allowsSystemTask else {

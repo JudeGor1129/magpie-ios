@@ -5,28 +5,33 @@ mkdir -p build/full/tests
 xcrun simctl list devices available --json > build/full/tests/devices.json
 SIMULATOR_ID="$(python3 - <<'PY'
 import json
+import re
 from pathlib import Path
 from typing import Any
 state: dict[str, Any] = json.loads(Path('build/full/tests/devices.json').read_text())
-import re
 
-def pick(major: int) -> str:
-  devices: list[tuple[bool, int, bool, str]] = []
+def pick(major: int) -> tuple[str, int]:
+  devices: list[tuple[bool, int, bool, str, int]] = []
   for runtime, items in state['devices'].items():
     match: re.Match[str] | None = re.search(r'iOS-(\d+)-(\d+)', runtime)
     if not match or int(match[1]) != major:
       continue
+    minor: int = int(match[2])
+    preferred: bool = minor == {26: 2, 18: 5, 17: 0, 16: 0}[major]
+    models: tuple[str,...] = ('iPhone 14 Pro', 'iPhone 14') if major == 16 else ('iPhone 15 Pro',) if major == 17 else ('iPhone 17 Pro', 'iPhone 16 Pro')
     for item in items:
       name: str = item.get('name', '')
       if item.get('isAvailable') and name.startswith('iPhone'):
-        devices.append((int(match[2]) == (2 if major == 26 else 5), int(match[2]), name in ('iPhone 17 Pro', 'iPhone 16 Pro'), item['udid']))
-  return max(devices)[-1] if devices else ''
+        devices.append((preferred, -minor if major <= 17 else minor, name in models, item['udid'], minor))
+  return max(devices)[-2:] if devices else ('', -1)
 
-main: str = pick(26)
-legacy: str = pick(18)
+main, _ = pick(26)
 if not main:
   raise SystemExit('An available iOS 26 iPhone simulator is required')
-Path('build/full/tests/legacy-id').write_text(legacy)
+for major, label in ((18, 'legacy'), (17, 'legacy17'), (16, 'legacy16')):
+  device, minor = pick(major)
+  Path(f'build/full/tests/{label}-id').write_text(device)
+  Path(f'build/full/tests/{label}-minor').write_text(str(minor))
 print(main)
 PY
 )"
@@ -56,28 +61,66 @@ assert passed >= 58 and failed == 0 and skipped == 0, (passed, failed, skipped)
 print({'passed': passed, 'failed': failed, 'skipped': skipped})
 PY
 python3 ci/full/page-timing.py "$SIMULATOR_ID"
-legacy_id="$(cat build/full/tests/legacy-id)"
-if [[ -n "$legacy_id" ]]; then
-  xcrun simctl shutdown "$SIMULATOR_ID"
+record_legacy_status() {
+  echo "$1"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '%s\n\n' "${1#::warning::}" >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+
+active_id="$SIMULATOR_ID"
+for major in 18 17 16; do
+  label=legacy
+  bundle=Legacy
+  cases=(-only-testing:MagpieUITests/NativeSmokeTests/testDarkStartAndLocalUsage)
+  if [[ "$major" -le 17 ]]; then
+    label="legacy$major"
+    bundle="Legacy$major"
+    cases+=(-only-testing:MagpieUITests/NativeSmokeTests/testLocalCoreStartsAndRealWebUIResponds)
+  fi
+  if [[ "$major" == 16 ]]; then
+    cases+=(-only-testing:MagpieUITests/NativeSmokeTests/testPageMenuWebNavigationBackAndReload)
+  fi
+  report="build/full/tests/$label"
+  legacy_id="$(cat "$report-id")"
+  minor="$(cat "$report-minor")"
+  if [[ -z "$legacy_id" ]]; then
+    if [[ "$major" == 18 ]]; then echo "iOS 18 regression runtime required" >&2; exit 1; fi
+    record_legacy_status "::warning::No available iOS $major iPhone simulator. iOS $major is untested."
+    printf '{"platform":"iOS %s","status":"untested","reason":"no available iPhone simulator"}\n' "$major" > "$report.json"
+    continue
+  fi
+  if [[ "$major" == 17 && "$minor" -ge 4 ]]; then
+    record_legacy_status "::warning::Only iOS 17.4 or later is available. iOS 17.0-17.3 remains untested."
+  fi
+  if [[ "$major" == 16 && "$minor" -gt 0 ]]; then
+    record_legacy_status "::warning::Lowest installed iOS 16 runtime is 16.$minor. iOS 16.0 remains untested."
+  fi
+  echo "Running iOS $major.$minor simulator smoke tests on $(uname -m)"
+  xcrun simctl shutdown "$active_id"
   xcrun simctl bootstatus "$legacy_id" -b
+  active_id="$legacy_id"
   xcodebuild test-without-building \
     -project MagpieFull.xcodeproj -scheme MagpieFull -configuration Debug \
     -destination "platform=iOS Simulator,id=$legacy_id" \
     -derivedDataPath build/full/DerivedData-tests \
-    -resultBundlePath build/full/tests/Legacy.xcresult \
+    -resultBundlePath "build/full/tests/$bundle.xcresult" \
     -parallel-testing-enabled NO \
-    -only-testing:MagpieUITests/NativeSmokeTests/testDarkStartAndLocalUsage \
+    "${cases[@]}" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
     MAGPIE_BUNDLE_ID="${MAGPIE_BUNDLE_ID:-com.magpie.client}" \
-    2>&1 | tee build/full/tests/legacy.log
-  xcrun xcresulttool get test-results summary --path build/full/tests/Legacy.xcresult --format json > build/full/tests/legacy.json
-  python3 - <<'PY'
-from pathlib import Path
+    2>&1 | tee "$report.log"
+  xcrun xcresulttool get test-results summary --path "build/full/tests/$bundle.xcresult" --format json > "$report.json"
+  python3 - "$report.json" "$major.$minor" "${#cases[@]}" <<'PY'
 import json
-results: dict = json.loads(Path('build/full/tests/legacy.json').read_text())
-assert (results['passedTests'], results['failedTests'], results['skippedTests']) == (1, 0, 0), results
-print('iOS 18 launch, usage and resume passed')
+import sys
+from pathlib import Path
+results: dict = json.loads(Path(sys.argv[1]).read_text())
+counts: tuple[int,int,int] = (results['passedTests'], results['failedTests'], results['skippedTests'])
+if counts != (int(sys.argv[3]), 0, 0):
+  raise SystemExit(f'iOS {sys.argv[2]} unexpected passed, failed, skipped counts: {counts}')
+results.update(platform='iOS '+sys.argv[2], status='passed')
+Path(sys.argv[1]).write_text(json.dumps(results, indent=2))
 PY
-else
-  echo '::warning::iOS 18 runtime not available. Legacy launch is unverified.'
-fi
+  record_legacy_status "iOS $major.$minor ($(uname -m)) passed ${#cases[@]} simulator smoke test(s). CoreML inference was not verified."
+done

@@ -17,6 +17,27 @@ final class NativeAppearanceTests: XCTestCase {
   }
 
   @MainActor
+  func testCatalogFailurePreservesLabelsButNeverGrantsAccess() {
+    let controls = NativePageControls()
+    let valid = #"{"incomplete":false,"items":[{"key":"plugin-one","title":"示例"}]}"#
+    controls.receiveCatalog(valid)
+    XCTAssertTrue(controls.containsPluginPage("plugin-one"))
+    controls.receiveCatalog(#"{"unavailable":true}"#)
+    XCTAssertEqual(controls.catalogStatus, .unavailable)
+    XCTAssertEqual(controls.pluginPages.first?.title, "示例")
+    XCTAssertFalse(controls.containsPluginPage("plugin-one"))
+    controls.receiveCatalog(#"{"incomplete":true,"items":[{"key":"plugin-two","title":"本地"}]}"#)
+    XCTAssertEqual(controls.catalogStatus, .incomplete)
+    XCTAssertTrue(controls.containsPluginPage("plugin-two"))
+    XCTAssertFalse(controls.containsPluginPage("plugin-one"))
+    controls.receiveCatalog(valid)
+    XCTAssertTrue(controls.containsPluginPage("plugin-one"))
+    controls.receiveCatalog(#"{"incomplete":false,"items":[]}"#)
+    XCTAssertTrue(controls.pluginPages.isEmpty)
+    XCTAssertEqual(controls.catalogStatus, .ready)
+  }
+
+  @MainActor
   func testModelSheetAndInstallRowInsideWebKit() async throws {
     let web: WKWebView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 780))
     let html: String = """

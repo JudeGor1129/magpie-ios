@@ -279,11 +279,7 @@ func ValidateIOSPluginBundle(ctx context.Context, root string) error {
 	return nil
 }
 
-func mobileProviderRuntimeFor(ctx context.Context, e Entry) (*mobileProviderRuntime, error) {
-	entry, ok := mobileProviderEntry(e.Spec)
-	if !ok {
-		return nil, errMobile
-	}
+func mobileResolvedRuntime(ctx context.Context, e Entry, entry string) (*mobileProviderRuntime, error) {
 	mobileProviderRuntimes.Lock()
 	defer mobileProviderRuntimes.Unlock()
 	if current := mobileProviderRuntimes.bySpec[e.Spec]; current != nil {
@@ -303,7 +299,7 @@ func mobileProviderRuntimeFor(ctx context.Context, e Entry) (*mobileProviderRunt
 		}
 		delete(mobileProviderRuntimes.bySpec, oldestSpec)
 	}
-	vm, err := mobileOpen(ctx, e.Spec)
+	vm, err := mobileOpen(ctx, entry)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +334,7 @@ func mobileProviderPayload(e Entry, params map[string]any, provider, account str
 	payload := map[string]any{
 		"spec":        e.Spec,
 		"options":     e.Options,
-		"config":      Load().Config,
+		"config":      cloneMap(list().Config),
 		"provider":    provider,
 		"account":     account,
 		"proxy":       "",
@@ -418,12 +414,19 @@ func (h *mobileProviderRuntime) call(ctx context.Context, op string, payload map
 	return h.vm.call(ctx, op, payload, out)
 }
 
+func (c *IOSCatalog) provider(e Entry) (string, bool) {
+	root := c.Resolve(e.Spec)
+	if root == "" {
+		return "", false
+	}
+	return mobileProviderEntry(root)
+}
+
 func HasMobileBundle() bool {
-	for _, entry := range Load().Plugins {
-		if !entry.Off {
-			if _, ok := mobileProviderEntry(entry.Spec); ok {
-				return true
-			}
+	catalog, _ := IOSActiveCatalog()
+	for _, entry := range catalog.Entries {
+		if _, ok := catalog.provider(entry); ok {
+			return true
 		}
 	}
 	return false
@@ -432,17 +435,16 @@ func HasMobileBundle() bool {
 func mobileProviderHosts(ctx context.Context) ([]*mobileProviderRuntime, []Entry) {
 	var hosts []*mobileProviderRuntime
 	var entries []Entry
-	for _, e := range Load().Plugins {
+	catalog, _ := IOSActiveCatalog()
+	for _, e := range catalog.Entries {
 		if ctx.Err() != nil {
 			break
 		}
-		if e.Off {
+		entry, ok := catalog.provider(e)
+		if !ok {
 			continue
 		}
-		if _, ok := mobileProviderEntry(e.Spec); !ok {
-			continue
-		}
-		h, err := mobileProviderRuntimeFor(ctx, e)
+		h, err := mobileResolvedRuntime(ctx, e, entry)
 		if err != nil {
 			continue
 		}
@@ -452,9 +454,9 @@ func mobileProviderHosts(ctx context.Context) ([]*mobileProviderRuntime, []Entry
 	return hosts, entries
 }
 
-func mobileProviderLoaded(ctx context.Context, e Entry) Loaded {
+func mobileProviderLoaded(ctx context.Context, e Entry, entry string) Loaded {
 	item := Loaded{Spec: e.Spec}
-	h, err := mobileProviderRuntimeFor(ctx, e)
+	h, err := mobileResolvedRuntime(ctx, e, entry)
 	if err != nil {
 		item.Error = err.Error()
 		return item
@@ -730,14 +732,16 @@ func mobileNumber(value any) float64 {
 }
 
 func mobileProviderFor(ctx context.Context, provider string) (*mobileProviderRuntime, Entry, error) {
-	for _, e := range Load().Plugins {
-		if e.Off {
+	catalog, err := IOSActiveCatalog()
+	if err != nil {
+		return nil, Entry{}, err
+	}
+	for _, e := range catalog.Entries {
+		entry, ok := catalog.provider(e)
+		if !ok {
 			continue
 		}
-		if _, ok := mobileProviderEntry(e.Spec); !ok {
-			continue
-		}
-		h, err := mobileProviderRuntimeFor(ctx, e)
+		h, err := mobileResolvedRuntime(ctx, e, entry)
 		if err != nil {
 			continue
 		}
@@ -950,6 +954,7 @@ func mobileFetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	if account == "" {
 		account, _ = mobileProviderAuth(r.Provider, "")
 	}
+	ctx = netproxy.IOSWithOwner(ctx, r.Provider, "account:"+account)
 	choice := r.Proxy
 	if choice == "" {
 		choice = netproxy.Choice(ctx)
@@ -1116,6 +1121,9 @@ func mobileProviderFetchRequest(ctx context.Context, target string, request mobi
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(request.TimeoutMS)*time.Millisecond)
 		defer cancel()
+	}
+	if request.Proxy == "" {
+		request.Proxy = netproxy.Choice(ctx)
 	}
 	requestContext := netproxy.With(ctx, request.Proxy)
 	req, err := http.NewRequestWithContext(requestContext, method, parsed.String(), bytes.NewReader(body))

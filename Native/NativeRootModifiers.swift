@@ -12,16 +12,16 @@ struct NativeRootLifecycleModifier: ViewModifier {
       .onOpenURL { url in
         model.handleIncomingURL(url)
       }
-      .onChange(of: model.localState) { _, _ in
+      .magpieOnChange(of: model.localState) { _, _ in
         model.advanceIncomingItems()
       }
-      .onChange(of: model.isImportingLocalPlugin) { _, importing in
+      .magpieOnChange(of: model.isImportingLocalPlugin) { _, importing in
         if !importing { model.advanceIncomingItems() }
       }
-      .onChange(of: model.pluginScreenIsVisible) { _, visible in
+      .magpieOnChange(of: model.pluginScreenIsVisible) { _, visible in
         if !visible { model.advanceIncomingItems() }
       }
-      .onChange(of: scenePhase, initial: true) { _, phase in
+      .magpieOnChange(of: scenePhase, initial: true) { _, phase in
         model.updateActivity(phase)
       }
   }
@@ -36,16 +36,16 @@ struct NativeRootPresentationStateModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: model.pendingImport?.id, initial: true) { _, value in
+      .magpieOnChange(of: model.pendingImport?.id, initial: true) { _, value in
         showingImport = value != nil
       }
-      .onChange(of: model.pendingRemoteLink?.id, initial: true) { _, value in
+      .magpieOnChange(of: model.pendingRemoteLink?.id, initial: true) { _, value in
         showingRemoteLink = value != nil
       }
-      .onChange(of: model.notice != nil && !model.pluginScreenIsVisible && !model.incomingSheetActive, initial: true) { _, visible in
+      .magpieOnChange(of: model.notice != nil && !model.pluginScreenIsVisible && !model.incomingSheetActive, initial: true) { _, visible in
         showingNotice = visible
       }
-      .onChange(of: model.selectedDocumentURL) { _, value in
+      .magpieOnChange(of: model.selectedDocumentURL) { _, value in
         if let value, !model.pluginScreenIsVisible {
           shareItem = NativeShareItem(url: value)
         }
@@ -172,13 +172,13 @@ struct NativeRootAlertsModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: browserDestination?.id) { _, destination in
+      .magpieOnChange(of: browserDestination?.id) { _, destination in
         if destination == nil { model.advanceIncomingItems() }
       }
-      .onChange(of: model.pendingExternalURL) { _, url in
+      .magpieOnChange(of: model.pendingExternalURL) { _, url in
         if url == nil && browserDestination == nil { model.advanceIncomingItems() }
       }
-      .onChange(of: model.notice) { _, notice in
+      .magpieOnChange(of: model.notice) { _, notice in
         if notice == nil { model.advanceIncomingItems() }
       }
       .confirmationDialog(externalTitle, isPresented: externalDialogBinding, titleVisibility: .visible) {

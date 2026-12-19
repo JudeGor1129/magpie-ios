@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import plistlib
+import struct
 import re
 import subprocess
 import sys
@@ -12,6 +13,29 @@ import zipfile
 
 def command(*args: str) -> str:
   return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def check_deployment(archive: zipfile.ZipFile, path: str, info: dict[str, Any]) -> None:
+  if info.get('MinimumOSVersion') != '16.0':
+    raise SystemExit(f'Unexpected deployment target in {path}')
+  with archive.open(path) as binary:
+    header: bytes = binary.read(32)
+    magic, cpu, _, _, count, size = struct.unpack_from('<6I', header)
+    if magic != 0xfeedfacf or cpu != 0x0100000c or size > 4 << 20:
+      raise SystemExit(f'Expected a thin arm64 binary in {path}')
+    commands: bytes = binary.read(size)
+    offset: int = 0
+    for _ in range(count):
+      cmd, length = struct.unpack_from('<II', commands, offset)
+      if length < 8 or offset + length > len(commands):
+        raise SystemExit(f'Malformed load command in {path}')
+      if cmd == 0x32 and length >= 24:
+        platform, minimum = struct.unpack_from('<II', commands, offset + 8)
+        if platform == 2 and minimum == 16 << 16:
+          return
+        break
+      offset += length
+  raise SystemExit(f'Missing iOS 16.0 device target in {path}')
 
 
 def main() -> None:
@@ -48,6 +72,8 @@ def main() -> None:
     extension_executable: str = extension_root + extension['CFBundleExecutable']
     if extension.get('CFBundleIdentifier') != requested_bundle + '.share' or extension_executable not in names:
       raise SystemExit('Missing embedded Magpie Share extension')
+    check_deployment(archive, executable, app)
+    check_deployment(archive, extension_executable, extension)
   revision: str = Path('UPSTREAM_SHA').read_text().strip()
   source_commit: str = command('git', 'rev-parse', 'HEAD')
   if not all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (revision, source_commit)):
@@ -61,10 +87,10 @@ def main() -> None:
   if len(required_plugins) < 38 or not required_plugins.issubset(set(plugin_summary.get('tests', []))) or plugin_summary.get('bun_version') != '1.4.2' or plugin_summary.get('reference_scope') != 'TypeScript module loading and simple output only' or int(plugin_summary.get('passed', 0)) < 50 or plugin_summary.get('failed') or plugin_summary.get('skipped'):
     raise SystemExit('Local plugin and resource library regression gate did not pass')
   benchmark: dict[str, Any] = json.loads(Path('build/full/tests/bench-mobile.json').read_text())
-  if benchmark.get('upstream') != revision or benchmark.get('base_commit') != '5ab044d' or benchmark.get('parity') is not True or len(benchmark.get('cases', {})) != 8:
+  if benchmark.get('upstream') != revision or benchmark.get('base_commit') != revision or benchmark.get('candidate') != source_commit or benchmark.get('parity') is not True or len(benchmark.get('cases', {})) != 8:
     raise SystemExit('Algorithm benchmark evidence is incomplete or uses the wrong baseline')
   code_size: dict[str, Any] = json.loads(Path('build/full/tests/code-size.json').read_text())
-  if code_size.get('baseline_commit') != '5f2bc9f11be8e67866c1a7110d36a103fde41c83' or code_size.get('candidate_commit') != source_commit:
+  if code_size.get('baseline_commit') != '56746fc1462cd6a2b7503ff4d0a9a83742ccefc7' or code_size.get('candidate_commit') != source_commit:
     raise SystemExit('Code size report uses the wrong comparison range')
   catalog = json.loads(Path('build/full/tests/bench-catalog.json').read_text())
   if catalog['base'] != code_size['baseline_commit'] or catalog['head'] != source_commit or len(catalog['cases']) != 5:
@@ -72,6 +98,8 @@ def main() -> None:
   sha: str = hashlib.sha256(ipa.read_bytes()).hexdigest()
   manifest: dict[str, Any] = {
     'schema': 1,
+    'minimum_ios': '16.0',
+    'legacy_runtimes': [json.loads(Path(f'build/full/tests/{name}.json').read_text()) for name in ('legacy16','legacy17','legacy')],
     'app': 'Magpie',
     'share_extension': {'bundle_id': extension['CFBundleIdentifier'], 'embedded': True},
     'bundle_id': app['CFBundleIdentifier'],

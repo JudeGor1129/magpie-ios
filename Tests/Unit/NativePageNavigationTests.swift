@@ -68,6 +68,7 @@ final class NativePageNavigationTests: XCTestCase {
       XCTAssertEqual(result as? Bool, true)
       await fulfillment(of: [changed], timeout: 5)
     }
+    XCTAssertFalse(observer.controls.canGoBack)
     let hiddenBack = try await web.magpieScript(NativePageControls.clickScript, arguments: ["selector": "#navBack"])
     XCTAssertEqual(hiddenBack as? Bool, false)
     let unknown = expectation(description: "未知页面仅投影固定标记")
@@ -98,6 +99,10 @@ private final class PageObserver: NSObject, WKScriptMessageHandler {
       controls.updatePluginPages(page)
       registered?.fulfill()
       registered = nil
+      return
+    }
+    if page == "back-on" || page == "back-off" {
+      controls.canGoBack = page == "back-on"
       return
     }
     if pages.last != page { pages.append(page) }

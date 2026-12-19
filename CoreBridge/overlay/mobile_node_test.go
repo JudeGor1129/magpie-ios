@@ -19,7 +19,7 @@ func TestIOSNPMNodeBuiltins(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, id := range []string{"module", "net", "util", "util/types", "events", "querystring", "assert/strict"} {
+	for _, id := range []string{"module", "net", "util", "util/types", "events", "querystring", "assert", "assert/strict", "process", "timers", "timers/promises", "string_decoder"} {
 		for _, name := range []string{id, "node:" + id} {
 			if !slices.Contains(plugin, name) || slices.Contains(middleware, name) || !iosWorkerBuiltin(name) {
 				t.Fatalf("wrong bundle scope for %s", name)
@@ -160,6 +160,200 @@ for (const check of [() => assert(false), () => assert.equal(0, -0), () => asser
   try { check(); return false } catch (error) { if (!(error instanceof assert.AssertionError) || error.code !== 'ERR_ASSERTION') return false }
 }
 return true`,
+		"streaming": `const {StringDecoder} = require('node:string_decoder')
+const timer = require('timers/promises')
+const proc = require('node:process')
+if (proc.platform !== 'ios' || proc !== require('process') || Object.keys(proc.env).length) return false
+const decoder = new StringDecoder('utf8')
+const chunks = [Buffer.from([0x61,0xe6]),Buffer.from([0xb1,0x89,0xf0]),Buffer.from([0x9f,0x90,0x9f])]
+if (decoder.write(chunks[0]) !== 'a' || decoder.write(chunks[1]) !== '汉' || decoder.end(chunks[2]) !== '🐟') return false
+if (decoder.end(Buffer.from([0xe6])) !== '�' || decoder.end() !== '') return false
+if (Buffer.concat(chunks,2).toString('hex') !== '61e6' || Buffer.concat(chunks,9)[8] !== 0) return false
+if (await timer.setTimeout(1,42) !== 42 || await timer.setImmediate('ok') !== 'ok') return false
+const c = new AbortController()
+const promise = timer.setTimeout(2000,1,{signal:c.signal})
+c.abort()
+try { await promise; return false } catch (e) { return e.name === 'AbortError' && e.code === 'ABORT_ERR' }`,
+		"buffer": `const assert = require('node:assert/strict')
+const {SlowBuffer, constants} = require('node:buffer')
+assert.strictEqual(Buffer, globalThis.Buffer)
+assert.strictEqual(Buffer, require('buffer').Buffer)
+assert(Buffer.isBuffer(SlowBuffer(2)))
+assert.throws(() => Buffer.alloc(constants.MAX_LENGTH + 1), RangeError)
+assert.throws(() => Buffer.allocUnsafe(-1), RangeError)
+assert.throws(() => Buffer.concat([{}], 0), TypeError)
+assert.strictEqual(Buffer.from('deadaZ', 'hex').toString('hex'), 'dead')
+assert.strictEqual(Buffer.alloc(5, 'abcd', 'hex').toString('hex'), 'abcdabcdab')
+assert.strictEqual(Buffer.from('é', 'binary').toString('latin1'), 'é')
+assert.strictEqual(Buffer.from([255]).toString('ascii'), '\x7f')
+assert.strictEqual(Buffer.from('🐟汉', 'ucs-2').toString('utf16le'), '🐟汉')
+assert.strictEqual(Buffer.byteLength('汉🐟'), 7)
+assert.strictEqual(Buffer.alloc(2).write('汉'), 0)
+const bytes = Buffer.alloc(36, 9), b = bytes.slice(2,-2)
+assert(Buffer.isBuffer(b) && Buffer.isBuffer(b.subarray(1)))
+b.writeInt16LE(-2, 0)
+b.writeUint32BE(0xfedcba98, 2)
+b.writeFloatLE(0.5, 6)
+b.writeDoubleBE(-2.5, 10)
+b.writeBigUInt64LE(0x123456789abcdef0n, 18)
+assert.strictEqual(bytes[2], 254)
+assert.strictEqual(b.readInt16LE(), -2)
+assert.strictEqual(b.readUInt32BE(2), 0xfedcba98)
+assert.strictEqual(b.readFloatLE(6), 0.5)
+assert.strictEqual(b.readDoubleBE(10), -2.5)
+assert.strictEqual(b.readBigUInt64LE(18), 0x123456789abcdef0n)
+assert.throws(() => b.readUInt8(32), RangeError)
+assert.throws(() => b.readUInt16BE(1.5), RangeError)
+assert.throws(() => b.writeUInt8(-1), RangeError)
+assert.throws(() => b.writeInt16LE(32768), RangeError)
+assert.throws(() => b.writeBigUInt64LE(1n << 64n), RangeError)
+assert.throws(() => b.writeInt32LE(1, 29), RangeError)
+const long = '汉'.repeat(1023) + '🐟z'
+assert.strictEqual(Buffer.from(long, 'utf16le').toString('ucs2'), long)
+assert.strictEqual(bytes[34], 9)
+assert.strictEqual(Buffer.from(new DataView(bytes.buffer, 2, 2)).toString('hex'), 'feff')
+assert.strictEqual(Buffer.from(bytes.buffer, 2, 2).toString('hex'), 'feff')
+assert(Buffer.from(JSON.parse(JSON.stringify(b))).equals(b))
+const copy = Buffer.from('abcd')
+copy.copy(copy, 1, 0, 3)
+assert(copy.includes('abc') && copy.indexOf('bc') === 2 && Buffer.compare(copy, Buffer.from('aabc')) === 0)
+return true`,
+		"text": `const {StringDecoder} = require('string_decoder')
+const utf = new StringDecoder('utf16le'), b64 = new StringDecoder('base64url')
+const bytes = Buffer.from('汉🐟', 'ucs2')
+if (utf.write(bytes.slice(0,1)) || utf.write(bytes.slice(1,4)) !== '汉' || utf.end(bytes.slice(4)) !== '🐟') return false
+if (b64.write(Buffer.from([255])) || b64.end(Buffer.from([239])) !== '_-8') return false
+const dest = new Uint8Array(4), {read, written} = new TextEncoder().encodeInto('汉🐟', dest)
+if (read !== 1 || written !== 3) return false
+try { new TextDecoder('utf-8', {fatal:true}).decode(Buffer.from([255])); return false } catch {}
+return Buffer.from([239,187,191,111,107]).toString() === '\ufeffok' && Buffer.from([255,65]).toString() === '�A'`,
+		"assert-os-path": `const assert = require('assert'), os = require('node:os'), path = require('path/posix')
+assert.equal(1, '1')
+assert.notEqual(null, 0)
+assert.strictEqual(assert.strict, require('node:assert/strict'))
+assert.throws(() => assert.strictEqual(1,'1'), assert.AssertionError)
+assert.doesNotThrow(() => assert.ifError(null))
+await assert.doesNotReject(async () => 1)
+assert.strictEqual(os.hostname(), 'localhost')
+assert.strictEqual(os.userInfo().homedir, '/data')
+assert.deepStrictEqual(os.networkInterfaces(), {})
+assert.strictEqual(os.endianness(), 'LE')
+assert.strictEqual(path.relative('/data/a/b','/data/main.js'), '../../main.js')
+return path.format(path.parse('/package/dir/x.tar.gz')) === '/package/dir/x.tar.gz'`,
+		"callback-timers": `const timers = require('node:timers'), p = require('timers/promises')
+if (timers.promises !== p || timers.setTimeout !== globalThis.setTimeout) return false
+let cancelled = true
+const fail = () => { cancelled = false }
+timers.clearTimeout(timers.setTimeout(fail, 1))
+timers.clearInterval(timers.setInterval(fail, 1))
+timers.clearImmediate(timers.setImmediate(fail))
+const tick = await new Promise(resolve => {
+  let n = 0
+  const handle = timers.setInterval(function(delta) {
+    n += delta
+    if (n >= 4) { timers.clearInterval(handle); resolve(this === handle && n === 4) }
+  }, 1, 2)
+})
+if (!tick || await new Promise(r => timers.setImmediate(r, 7)) !== 7) return false
+if (await new Promise(r => timers.setTimeout(r, 1, 'ok')) !== 'ok') return false
+await p.scheduler.wait(1)
+await p.scheduler.yield()
+const reason = new Error('cancelled')
+try { await p.setImmediate(0, {signal:AbortSignal.abort(reason)}); return false } catch (e) { if (e.cause !== reason) return false }
+return cancelled`,
+		"webcrypto-keys": `const assert = require('assert/strict'), c = require('node:crypto'), subtle = c.subtle
+const raw = Buffer.from([255,1,2,3,255]), input = raw.subarray(1,4)
+const alg = {name:'HMAC', hash:{name:'SHA-256'}}, msg = Buffer.from('payload')
+const signer = await subtle.importKey('raw', input, alg, false, ['sign'])
+const verifier = await subtle.importKey('raw', input, alg, true, ['verify'])
+input.fill(0)
+alg.hash.name = 'SHA-1'
+assert(!('__raw' in signer) && Object.isFrozen(signer.usages) && Object.isFrozen(signer.algorithm.hash))
+assert.strictEqual(signer.algorithm.hash.name, 'SHA-256')
+await assert.rejects(subtle.exportKey('raw', signer))
+await assert.rejects(subtle.exportKey('raw', {...signer, extractable:true}))
+await assert.rejects(subtle.sign('HMAC', {...signer}, msg))
+await assert.rejects(subtle.sign('HMAC', verifier, msg))
+await assert.rejects(subtle.importKey('raw', input, alg, true, ['encrypt']))
+const first = await subtle.exportKey('raw', verifier)
+new Uint8Array(first).fill(0)
+assert.strictEqual(Buffer.from(await subtle.exportKey('raw', verifier)).toString('hex'), '010203')
+const signature = await subtle.sign('HMAC', signer, msg)
+assert(c.createHmac('sha256', Buffer.from([1,2,3])).update(msg).digest().equals(new Uint8Array(signature)))
+assert(await subtle.verify('HMAC', verifier, signature, msg))
+await assert.rejects(subtle.verify('HMAC', signer, signature, msg))
+new Uint8Array(signature)[0] ^= 1
+assert(!await subtle.verify('HMAC', verifier, signature, msg))
+return c.webcrypto.subtle === subtle && globalThis.crypto.subtle === subtle`,
+		"webcrypto-cipher": `const assert = require('assert/strict'), c = require('crypto'), s = c.webcrypto.subtle
+const data = Buffer.from('汉字'), iv = Buffer.alloc(12), raw = Buffer.alloc(16)
+const key = await s.importKey('raw', raw, 'AES-GCM', false, ['encrypt','decrypt'])
+const opts = {name:'AES-GCM', iv, additionalData:Buffer.from('aad'), tagLength:96}
+const encrypted = await s.encrypt(opts, key, data)
+assert.strictEqual(encrypted.byteLength, data.length + 12)
+assert(Buffer.from(await s.decrypt(opts, key, encrypted)).equals(data))
+const dec = c.createDecipheriv('aes-128-gcm', raw, iv, {authTagLength:12})
+dec.setAAD(opts.additionalData).setAuthTag(Buffer.from(encrypted).subarray(-12))
+assert(Buffer.concat([dec.update(Buffer.from(encrypted).subarray(0,-12)), dec.final()]).equals(data))
+new Uint8Array(encrypted)[0] ^= 1
+await assert.rejects(s.decrypt(opts, key, encrypted))
+await assert.rejects(s.encrypt({...opts, tagLength:88}, key, data))
+await assert.rejects(s.encrypt({...opts, iv:Buffer.alloc(16)}, key, data))
+await assert.rejects(s.encrypt({name:'AES-CBC', iv:Buffer.alloc(16)}, key, data))
+const cbc = await s.importKey('raw', raw, 'AES-CBC', false, ['encrypt','decrypt'])
+const params = {name:'AES-CBC', iv:Buffer.alloc(16)}
+return Buffer.from(await s.decrypt(params, cbc, await s.encrypt(params, cbc, data))).equals(data)`,
+		"crypto-kdf-random": `const c = require('crypto'), assert = require('assert/strict')
+const msg = Buffer.from('abc'), hash = c.createHash('md5').update(msg)
+msg.fill(0)
+assert.strictEqual(hash.digest('hex'), '900150983cd24fb0d6963f7d28e17f72')
+assert.throws(() => hash.digest())
+assert.strictEqual(Buffer.from(await c.subtle.digest('SHA-384', msg)).length, 48)
+const pass = Buffer.from('password'), salt = Buffer.from('salt')
+const k = await c.subtle.importKey('raw', pass, 'PBKDF2', false, ['deriveBits'])
+const opts = {name:'PBKDF2', salt, iterations:1, hash:'SHA-1'}
+const out = Buffer.from(await c.subtle.deriveBits(opts,k,160))
+assert.strictEqual(out.toString('hex'), '0c60c80f961f0e71f3a9b524af6012062fe037a6')
+assert(c.timingSafeEqual(out, c.pbkdf2Sync(pass,salt,1,20,'sha1')))
+await assert.rejects(c.subtle.deriveBits(opts,k,7))
+assert.throws(() => c.scryptSync(pass,salt,16,{N:16,r:1,p:1,maxmem:1}))
+const call = (fn,...args) => new Promise((resolve,reject) => fn(...args,(e,b) => e ? reject(e) : resolve(b)))
+assert.strictEqual((await call(c.scrypt,pass,salt,16,{N:16,r:1,p:1})).length,16)
+assert.strictEqual((await call(c.randomBytes,4097)).length,4097)
+const buf = Buffer.alloc(4100, 1), view = buf.subarray(1,-1)
+assert.strictEqual(c.getRandomValues(view), view)
+assert(buf[0] === 1 && buf[4099] === 1)
+assert.throws(() => c.getRandomValues(new Uint8Array(65537)))
+assert.throws(() => c.randomInt(2 ** 48))
+return (await call(c.randomInt, -1, 0)) === -1`,
+		"bun-binary": `const fs = require('fs'), assert = require('assert/strict')
+const bytes = Buffer.from([1,255,0,2]), path = '/data/nested/file'
+await fs.promises.mkdir('/data/nested', {recursive:true})
+assert.strictEqual(await Bun.write(path, bytes.subarray(1,-1)), 2)
+const file = Bun.file(path)
+assert.strictEqual(Buffer.from(await file.arrayBuffer()).toString('hex'), 'ff00')
+assert.strictEqual(Buffer.from(await file.bytes()).toString('hex'), 'ff00')
+assert.strictEqual(await Bun.write(path, '汉'), 3)
+assert.strictEqual(await file.text(), '汉')
+const p = require('node:fs/promises')
+assert.strictEqual(p, fs.promises)
+await p.access(path, fs.constants.W_OK)
+await p.appendFile(path, '00ff', 'hex')
+assert.strictEqual((await p.stat(path)).size, 5)
+assert.strictEqual(await p.realpath(path), path)
+const list = await p.readdir('/data/nested', {withFileTypes:true})
+assert(list.length === 1 && list[0].name === 'file' && list[0].isFile())
+await p.copyFile(path, path + '.copy')
+await p.rename(path + '.copy', path + '.bak')
+assert.strictEqual(await p.readFile(path + '.bak', 'hex'), 'e6b18900ff')
+await p.unlink(path + '.bak')
+assert.strictEqual(await p.lstat(path + '.bak', {throwIfNoEntry:false}), undefined)
+await assert.rejects(p.rmdir('/data/nested'), {code:'ENOTEMPTY'})
+assert.throws(() => fs.writeFileSync(path, bytes, {flag:'wx'}), {code:'EEXIST'})
+assert.throws(() => fs.readFileSync('/data/'+'界'.repeat(43)), {code:'EACCES'})
+await assert.rejects(Bun.write('/package/file', bytes), {code:'EROFS'})
+await fs.promises.rm('/data/nested', {recursive:true})
+return !await file.exists()`,
 		"net": `const net = require('node:net')
 for (const ip of ['0.0.0.0', '127.0.0.1', '255.255.255.255']) {
   if (net.isIP(ip) !== 4 || !net.isIPv4(ip) || net.isIPv6(ip)) return false
@@ -206,6 +400,198 @@ return types.isUint8Array(bytes) && types.isTypedArray(bytes) && !types.isTypedA
 	}
 }
 
+func TestIOSNPMNodeSocket(t *testing.T) {
+	root, _ := iosWorkerFixture(t, `const net = require('node:net'), {once} = require('events')
+const server = net.createServer(peer => {
+  peer.once('data', bytes => {
+    if (!Buffer.isBuffer(bytes)) throw Error('expected binary')
+    peer.end(Buffer.concat([bytes, Buffer.from([0, ++count])]))
+  })
+})
+let count = 0
+server.listen({host:'127.0.0.1', port:0})
+await once(server, 'listening')
+class CustomSocket extends net.Socket {
+  send(bytes, last) { return last ? this.end(bytes) : this.write(bytes) }
+}
+const {port} = server.address(), client = new CustomSocket(), replies = []
+if (!(port > 0) || !server.listening || net !== require('net')) throw Error('listen')
+for (let n = 0; n < 2; n++) {
+  const connected = once(client, 'connect'), closed = once(client, 'close')
+  client.connect(port, 'localhost')
+  await connected
+  if (client.connecting || client.destroyed || client.remotePort !== port) throw Error('connect')
+  const reply = once(client, 'data'), ended = once(client, 'end')
+  const bytes = Buffer.from([255, 0, n])
+  client.send(bytes, n === 1)
+  bytes[0] = 1
+  replies.push((await reply)[0].toString('hex'))
+  await ended
+  await closed
+  if (!client.destroyed || client.bytesRead !== 5 || client.bytesWritten !== 3) throw Error('close')
+}
+const last = net.createConnection({host:'localhost',port}), order = []
+await once(last,'connect')
+last.on('close', () => order.push('socket'))
+const stopped = once(server, 'close')
+server.close(() => order.push('server'))
+last.destroy().destroy()
+await stopped
+if (server.address() !== null || server.listening || order.join() !== 'socket,server') throw Error('server close')
+return {output:replies.join(',')}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	answer, err := mobileRunTool(ctx, root, "run", json.RawMessage(`{}`), "test")
+	if err != nil || answer.Text != "ff00000001,ff00010002" {
+		t.Fatalf("socket replies: %q, %v", answer.Text, err)
+	}
+}
+
+func TestIOSNPMNodeSocketBoundaries(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	vm, err := mobileLoadScoped(ctx, `const net = require('net')
+let old, client
+module.exports.onRequest = async mode => {
+  const host = '127.0.0.1', port = 3001, server = new net.Server()
+  const denied = fn => { try { fn() } catch { return true }; return false }
+  if (old && (old.listening || !client.destroyed || !denied(() => client.write('late')))) return false
+  if (!denied(() => net.createConnection(port, host)) || mobileIO('socketConnect',host,String(port)) !== '!ECONNREFUSED') return false
+  server.listen(port, host)
+  for (const disabled of [() => server.listen(port, host), () => net.createServer().listen(port, host),
+    () => net.createServer().listen(0), () => net.connect(port), () => net.connect({port}),
+    () => net.connect('/tmp/demo'), () => net.connect({host,port,path:'/tmp/demo'}),
+    () => new net.Socket({fd:1}), () => net.connect({host,port,lookup(){}}),
+    () => net.connect(0,host), () => net.connect(65536,host), () => net.connect('3001',host)]) {
+    if (!denied(disabled)) return false
+  }
+  for (const target of ['0.0.0.0', '192.0.2.1', '127.0.0.2', 'example.test', 'localhost.', '', 'localhost\0']) {
+    if (!denied(() => net.connect(port,target)) || !denied(() => net.createServer().listen(0,target)) ||
+        mobileIO('socketConnect',target,String(port)) !== '!ENOTSUP') return false
+  }
+  old = server
+  client = net.createConnection({host,port})
+  await require('events').once(client,'connect')
+  if (!denied(() => client.write(Buffer.alloc(16385)))) return false
+  if (mode === 'fail') throw Error('abandon connection')
+  return true
+}`, "fixture.tools.js", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"success", "fail", "retry"} {
+		var result struct{ Body bool }
+		err := vm.call(ctx, "onRequest", map[string]any{"body": mode}, &result)
+		if (mode == "fail") != (err != nil) || err == nil && !result.Body || vm.sockets != nil {
+			t.Fatalf("socket scope %s: %+v, %v", mode, result, err)
+		}
+	}
+}
+
+func TestIOSNPMNodeSocketIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var owner, other mobileSockets
+	defer owner.close()
+	defer other.close()
+	endpoint := func(i int) string { return [...]string{"", "localhost", "3131"}[i] }
+	for _, op := range []string{"socketListen", "socketConnect"} {
+		if _, err := owner.io(ctx, op, endpoint); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(owner.pairs) != 1 {
+		t.Fatal("missing TCP pair")
+	}
+	if _, err := other.io(ctx, "socketConnect", endpoint); err != nil || other.dials != 0 || len(other.pairs) != 0 {
+		t.Fatal("another invocation reached the listener")
+	}
+	for id, pair := range owner.pairs {
+		write := func(i int) string { return [...]string{"", id, "0", "00ff"}[i] }
+		if _, err := other.io(ctx, "socketWrite", write); err != nil || other.writes != 0 {
+			t.Fatal("connection handle crossed invocation boundary")
+		}
+		owner.bytes = mobileSocketBudget - 1
+		if _, err := owner.io(ctx, "socketWrite", write); err != nil || owner.writes != 0 {
+			t.Fatal("exceeded native byte budget")
+		}
+		owner.dials = mobileSocketDials
+		if _, err := owner.io(ctx, "socketConnect", endpoint); err != nil || len(owner.pairs) != 1 {
+			t.Fatal("exceeded native dial budget")
+		}
+		cancel()
+		if _, err := owner.io(ctx, "socketWrite", write); err != context.Canceled {
+			t.Fatalf("write after cancellation: %v", err)
+		}
+		owner.close()
+		for _, conn := range pair.conn {
+			if conn.SetDeadline(time.Now()) == nil {
+				t.Fatal("TCP endpoint was not closed")
+			}
+		}
+	}
+	if len(owner.ports) != 0 || len(owner.pairs) != 0 {
+		t.Fatal("leaked socket resources")
+	}
+}
+
+func TestIOSNPMNodeTimerLifetime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	vm, err := mobileLoad(ctx, `const timers = require('node:timers')
+let first = true, leaked = false
+module.exports.onRequest = async () => {
+  if (first) {
+    first = false
+    const fail = () => { leaked = true }
+    timers.setImmediate(fail).unref()
+    timers.setInterval(fail, 1)
+    globalThis.setTimeout(fail, 1).unref()
+    return true
+  }
+  await timers.promises.setTimeout(10)
+  return !leaked
+}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		var result struct{ Body bool }
+		if err := vm.call(ctx, "onRequest", map[string]any{}, &result); err != nil || !result.Body {
+			t.Fatalf("timer lifetime call %d: %+v, %v", i, result, err)
+		}
+	}
+}
+
+func TestIOSNPMNodeTimerFailureIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	vm, err := mobileLoad(ctx, `const timers = require('timers'), controller = new AbortController()
+let first = true, leaked = false
+module.exports.onRequest = async () => {
+  if (first) {
+    first = false
+    timers.setImmediate(() => { throw Error('callback failure') })
+    timers.setImmediate(() => { leaked = true })
+    await timers.promises.setTimeout(30000, null, {signal:controller.signal}).catch(() => { leaked = true })
+    return false
+  }
+  controller.abort()
+  await timers.promises.scheduler.yield()
+  return !leaked
+}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = vm.call(ctx, "onRequest", map[string]any{}, nil); err == nil || ctx.Err() != nil {
+		t.Fatalf("expected callback failure, got %v, context %v", err, ctx.Err())
+	}
+	var result struct{ Body bool }
+	if err = vm.call(ctx, "onRequest", map[string]any{}, &result); err != nil || !result.Body {
+		t.Fatalf("timer failure leaked into next request: %+v, %v", result, err)
+	}
+}
+
 func TestIOSNPMNodeWorker(t *testing.T) {
 	root, vm := iosWorkerFixture(t, `return {output:'fixture'}`)
 	iosWorkerFile(t, root, "job.ts", `import {createRequire, isBuiltin} from 'node:module'
@@ -218,6 +604,21 @@ process.stdout.write(util.format('%s:%d', local.resolve('util'), isIP('127.0.0.1
 	var result iosWorkerResult
 	if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result != (iosWorkerResult{Stdout: "util:4"}) {
 		t.Fatalf("unexpected node worker result: %q, %v", result.Stdout, err)
+	}
+	iosWorkerFile(t, root, "timers.js", `import {setImmediate} from 'node:timers'
+import {equal} from 'assert'
+import proc from 'node:process'
+import {readdirSync} from 'node:fs'
+equal('1', 1)
+if (!readdirSync('/package').includes('timers.js')) throw Error('worker resource')
+setImmediate(v => proc.stdout.write(v), 'ready')`)
+	raw, err = vm.startWorker("run", `["timers.js"]`)
+	if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result != (iosWorkerResult{Stdout: "ready"}) {
+		t.Fatalf("unexpected timer worker result: %q, %v", result.Stdout, err)
+	}
+	iosWorkerFile(t, root, "socket.js", `require('node:net').createServer().listen(0,'127.0.0.1')`)
+	if _, err := vm.startWorker("run", `["socket.js"]`); err == nil {
+		t.Fatal("worker opened a socket")
 	}
 	iosWorkerFile(t, root, "nested.js", `require('module').createRequire(__filename)('child_process')`)
 	if _, err := vm.startWorker("run", `["nested.js"]`); err == nil {

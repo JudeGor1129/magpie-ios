@@ -67,6 +67,50 @@ func TestMobileMarketPageLifecycle(t *testing.T) {
 		t.Fatalf("page registration failed: %+v %v", pages, err)
 	}
 	p := pages[0]
+	var snapshot struct {
+		Version    int
+		Pages      []pluginPage
+		Panels     []pluginPanel
+		Incomplete bool
+	}
+	fetch := func() {
+		t.Helper()
+		data := request("/api/plugin-pages?catalog=1", "", 200)
+		if err := json.Unmarshal([]byte(data), &snapshot); err != nil || snapshot.Version != 1 || snapshot.Incomplete || snapshot.Pages == nil || snapshot.Panels == nil {
+			t.Fatal("invalid combined catalog")
+		}
+	}
+	fetch()
+	if len(snapshot.Pages) != 1 || len(snapshot.Panels) != 1 || snapshot.Pages[0].URL != p.URL || snapshot.Panels[0].Spec != p.Spec {
+		t.Fatal("catalog mismatch")
+	}
+	if err := plugin.SetOff(name, true); err != nil {
+		t.Fatal(err)
+	}
+	fetch()
+	if len(snapshot.Pages) != 0 || len(snapshot.Panels) != 0 {
+		t.Fatal("disabled plugin advertised")
+	}
+	request(p.URL, "", 404)
+	if err := plugin.SetOff(name, false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.ReadFile(plugin.ListPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(plugin.ListPath(), []byte(`{"plugins":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request("/api/plugin-pages?catalog=1", "", 503)
+	request(p.URL, "", 404)
+	if err = os.WriteFile(plugin.ListPath(), state, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fetch()
+	if len(snapshot.Pages) != 1 || len(snapshot.Panels) != 1 {
+		t.Fatal("catalog not recovered")
+	}
 	request(p.URL, "", 200)
 	request(p.Icon, "", 200)
 	request(strings.TrimSuffix(p.URL, "index.html")+pluginBridgePath, "", 200)

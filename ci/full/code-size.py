@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT: Path = Path(__file__).resolve().parents[2]
-BASELINE: str = "5f2bc9f11be8e67866c1a7110d36a103fde41c83"
-EXTENSIONS: set[str] = {".swift", ".go", ".py", ".m", ".mm", ".h", ".c", ".css", ".js", ".sh"}
+BASELINE: str = "56746fc1462cd6a2b7503ff4d0a9a83742ccefc7"
+EXTENSIONS: set[str] = {".swift", ".go", ".py", ".m", ".mm", ".h", ".c", ".css", ".js", ".mjs", ".sh"}
 
 
 def source_counts(revision: str) -> dict[str, int]:

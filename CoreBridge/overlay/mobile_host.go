@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"hash"
 	"io"
 	"math/big"
@@ -127,6 +126,7 @@ type mobilePayload struct {
 }
 
 type mobileVM struct {
+	sockets         *mobileSockets
 	worker          *iosWorker
 	rt              *moejs.Runtime
 	loop            *eventloop.Loop
@@ -252,12 +252,28 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 			if w.listener == "" || w.listener != stringAt(1) {
 				return moejs.Undefined(), errMobile
 			}
-		case "packageRead", "packageText", "packageStat", "time", "uuid", "uuid7", "randomHex", "hash", "base64Encode", "base64Decode", "parseURL", "zlib":
+		case "packageRead", "packageText", "packageStat", "packageReaddir", "hmac", "cipher", "pbkdf2", "scrypt", "timingSafeEqual", "time", "uuid", "uuid7", "randomHex", "hash", "base64Encode", "base64Decode", "parseURL", "zlib":
 		default:
 			return moejs.Undefined(), errMobile
 		}
 	}
 	switch op {
+	case "hmac", "cipher", "pbkdf2", "scrypt", "timingSafeEqual":
+		return vm.mobileCryptoIO(op, stringAt)
+	case "dataStat", "dataReadHex", "dataWriteHex", "dataAppendHex", "dataMkdir", "dataReaddir", "dataRm", "dataRename", "dataUnlink", "packageReaddir":
+		if op == "dataWriteHex" || op == "dataAppendHex" {
+			if !moejs.Arg(args, 2).IsString() || len(args) > 3 && (op != "dataWriteHex" || stringAt(3) != "wx") {
+				return moejs.String("!FS:EINVAL"), nil
+			}
+		}
+		return vm.mobileDataIO(op, stringAt)
+	case "socketAvailable":
+		return moejs.Bool(!vm.validationOnly && vm.worker == nil), nil
+	case "socketListen", "socketClose", "socketConnect", "socketWrite", "socketEnd", "socketDestroy":
+		if vm.sockets == nil || vm.validationOnly || vm.worker != nil {
+			return moejs.Undefined(), errMobile
+		}
+		return vm.sockets.io(vm.ctx, op, stringAt)
 	case "workerStart":
 		raw, err := vm.startWorker(stringAt(1), stringAt(2))
 		if err != nil {
@@ -314,7 +330,11 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 		encoded := stringAt(2)
 		data := []byte(encoded)
 		if strings.HasPrefix(encoded, "hex:") {
-			data, _ = hex.DecodeString(strings.TrimPrefix(encoded, "hex:"))
+			var decodeErr error
+			data, decodeErr = mobileDecodeHex(strings.TrimPrefix(encoded, "hex:"), mobileLimit)
+			if decodeErr != nil {
+				return moejs.Undefined(), errMobile
+			}
 		}
 		digest, err := mobileDigest(stringAt(1), data)
 		if err != nil {
@@ -513,84 +533,7 @@ func (vm *mobileVM) io(realm *moejs.Realm, _ moejs.Value, args []moejs.Value) (m
 			return moejs.Undefined(), errMobile
 		}
 		return value, nil
-	case "read", "exists", "write":
-		name := strings.TrimPrefix(stringAt(1), "./")
-		if name == "" || len(name) > 128 || strings.ContainsAny(name, "/\\:\x00") || strings.HasPrefix(name, ".") {
-			return moejs.Undefined(), errMobile
-		}
-		if vm.validationOnly {
-			value, found := vm.validationFiles[name]
-			switch op {
-			case "exists":
-				return moejs.Bool(found), nil
-			case "read":
-				if !found {
-					return moejs.Undefined(), errMobile
-				}
-				return moejs.String(value), nil
-			case "write":
-				data := stringAt(2)
-				if len(data) > mobileLimit || !moejs.Arg(args, 2).IsString() || !found && len(vm.validationFiles) >= 32 {
-					return moejs.Undefined(), errMobile
-				}
-				vm.validationFiles[name] = data
-				return moejs.Int(int64(len(data))), nil
-			}
-		}
-		if !mobileFile(vm.file) {
-			return moejs.Undefined(), errMobile
-		}
-		mobileStorage.Lock()
-		defer mobileStorage.Unlock()
-		folder, dataKey := mobileProviderDataIdentity(vm.file)
-		dir := filepath.Join(folder, fmt.Sprintf("data-%x", sha256.Sum256([]byte(dataKey))))
-		legacyKey := filepath.Base(filepath.Dir(vm.file))
-		legacyDir := filepath.Join(folder, fmt.Sprintf("data-%x", sha256.Sum256([]byte(legacyKey))))
-		if strings.HasPrefix(dataKey, "package:") && legacyDir != dir {
-			legacyInfo, legacyErr := os.Lstat(legacyDir)
-			_, targetErr := os.Lstat(dir)
-			if legacyErr != nil && !os.IsNotExist(legacyErr) || targetErr != nil && !os.IsNotExist(targetErr) {
-				return moejs.Undefined(), errMobile
-			}
-			if legacyErr == nil && (!legacyInfo.IsDir() || legacyInfo.Mode()&os.ModeSymlink != 0) {
-				return moejs.Undefined(), errMobile
-			}
-			if legacyErr == nil && os.IsNotExist(targetErr) {
-				if err := os.Rename(legacyDir, dir); err != nil {
-					return moejs.Undefined(), errMobile
-				}
-			}
-		}
-		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-			return moejs.Undefined(), errMobile
-		}
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-			return moejs.Undefined(), errMobile
-		}
-		path := filepath.Join(dir, name)
-		info, err := os.Lstat(path)
-		if err != nil && !os.IsNotExist(err) || err == nil && (!info.Mode().IsRegular() || info.Size() > mobileLimit) {
-			return moejs.Undefined(), errMobile
-		}
-		if op == "exists" {
-			return moejs.Bool(err == nil), nil
-		}
-		if op == "read" {
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return moejs.Undefined(), errMobile
-			}
-			return moejs.String(string(data)), nil
-		}
-		data := stringAt(2)
-		if len(data) > mobileLimit || !moejs.Arg(args, 2).IsString() {
-			return moejs.Undefined(), errMobile
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil || info == nil && len(entries) >= 32 {
-			return moejs.Undefined(), errMobile
-		}
-		return moejs.Int(int64(len(data))), os.WriteFile(path, []byte(data), 0600)
+
 	}
 	return moejs.Undefined(), errMobile
 }
@@ -669,6 +612,13 @@ func (vm *mobileVM) call(ctx context.Context, op string, input, output any) erro
 	payload, err := vm.rt.ParseJSON(data)
 	if err != nil {
 		return mobileFailure(op, "invalid response")
+	}
+	if !vm.validationOnly && vm.worker == nil {
+		vm.sockets = &mobileSockets{}
+		defer func() {
+			vm.sockets.close()
+			vm.sockets = nil
+		}()
 	}
 	var value moejs.Value
 	err = vm.loop.Run(func(runtime *moejs.Runtime) error {
@@ -960,24 +910,6 @@ func mobileRSAForget(id string) {
 	mobileRSAKeys.Unlock()
 }
 
-func mobileDigest(algorithm string, data []byte) ([]byte, error) {
-	switch strings.ToLower(algorithm) {
-	case "sha1":
-		sum := sha1.Sum(data)
-		return sum[:], nil
-	case "sha256":
-		sum := sha256.Sum256(data)
-		return sum[:], nil
-	case "sha384":
-		sum := sha512.Sum384(data)
-		return sum[:], nil
-	case "sha512":
-		sum := sha512.Sum512(data)
-		return sum[:], nil
-	default:
-		return nil, errors.New("unsupported hash algorithm")
-	}
-}
 func mobileOpen(ctx context.Context, file string) (*mobileVM, error) {
 	if entry, ok := mobileProviderEntry(file); ok {
 		file = entry
@@ -1026,18 +958,22 @@ func mobileTools(ctx context.Context, e Entry, name string, args json.RawMessage
 
 func mobilePlugins(ctx context.Context) ([]Loaded, error) {
 	var list []Loaded
-	for _, e := range Load().Plugins {
+	catalog, err := IOSActiveCatalog()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range catalog.Entries {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if e.Off || MobileKind(e.Spec) == "hooks" {
+		if MobileKind(e.Spec) == "hooks" {
 			continue
 		}
-		if _, ok := mobileProviderEntry(e.Spec); ok {
-			list = append(list, mobileProviderLoaded(ctx, e))
+		if entry, ok := catalog.provider(e); ok {
+			list = append(list, mobileProviderLoaded(ctx, e, entry))
 			continue
 		}
-		if !mobileFile(e.Spec) {
+		if !IsPath(e.Spec) || !mobileFile(e.Spec) {
 			continue
 		}
 		item := Loaded{Spec: e.Spec}
@@ -1054,16 +990,20 @@ func mobilePlugins(ctx context.Context) ([]Loaded, error) {
 }
 
 func mobileRunTool(ctx context.Context, spec, name string, args json.RawMessage, agent string) (ToolAnswer, error) {
-	for _, e := range Load().Plugins {
-		if e.Spec != spec || e.Off || name == "" || MobileKind(e.Spec) == "hooks" {
+	catalog, err := IOSActiveCatalog()
+	if err != nil {
+		return ToolAnswer{}, err
+	}
+	for _, e := range catalog.Entries {
+		if e.Spec != spec || name == "" || MobileKind(e.Spec) == "hooks" {
 			continue
 		}
 		if len(args) == 0 || string(args) == "null" {
 			args = json.RawMessage(`{}`)
 		}
 		var out ToolAnswer
-		if _, bundled := mobileProviderEntry(e.Spec); bundled {
-			h, err := mobileProviderRuntimeFor(ctx, e)
+		if entry, bundled := catalog.provider(e); bundled {
+			h, err := mobileResolvedRuntime(ctx, e, entry)
 			if err != nil {
 				return ToolAnswer{}, err
 			}
@@ -1074,6 +1014,8 @@ func mobileRunTool(ctx context.Context, spec, name string, args json.RawMessage,
 			if err := h.call(ctx, "tool", payload, &out); err != nil {
 				return ToolAnswer{}, err
 			}
+		} else if !IsPath(e.Spec) {
+			return ToolAnswer{}, errMobile
 		} else if err := mobileTools(ctx, e, name, args, agent, &out); err != nil {
 			return ToolAnswer{}, err
 		}

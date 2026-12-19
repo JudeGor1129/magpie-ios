@@ -80,8 +80,19 @@ final class NativePageSession: ObservableObject {
   private var announced: Bool?
   private var preloader: Task<Void, Never>?
 
-  init(plugins: Bool) {
+  private let stores: NativePageDataStores
+
+  init(plugins: Bool, stores: NativePageDataStores? = nil) {
     isPlugin = plugins
+    self.stores = stores ?? NativePageDataStores()
+  }
+
+  var websiteDataStore: WKWebsiteDataStore {
+    stores.store(for: pageDataStoreIdentifier)
+  }
+
+  func owns(_ web: WKWebView) -> Bool {
+    retained === web && controls.webView === web && stores.owns(web.configuration.websiteDataStore, for: pageDataStoreIdentifier)
   }
 
   var pageIsRemote: Bool { pageDataStoreIdentifier != nil }
@@ -278,6 +289,7 @@ final class NativePageSession: ObservableObject {
   }
 
   func cache(_ web: WKWebView) {
+    guard stores.owns(web.configuration.websiteDataStore, for: pageDataStoreIdentifier) else { return }
     retained = web
     controls.webView = web
   }
@@ -297,6 +309,7 @@ final class NativePageSession: ObservableObject {
     web.uiDelegate = nil
     let scripts: WKUserContentController = web.configuration.userContentController
     scripts.removeScriptMessageHandler(forName: WebsiteUsageBridge.channel, contentWorld: .page)
+    scripts.removeScriptMessageHandler(forName: NativePageControls.catalogChannel, contentWorld: .page)
     scripts.removeScriptMessageHandler(forName: NativePageTheme.channel, contentWorld: .defaultClient)
     scripts.removeScriptMessageHandler(forName: NativePageControls.channel, contentWorld: .defaultClient)
     scripts.removeScriptMessageHandler(forName: NativePageControls.pluginPagesChannel, contentWorld: .defaultClient)
@@ -345,8 +358,12 @@ final class NativePageSession: ObservableObject {
     catalogRevision += 1
     let revision = catalogRevision
     catalogDirty = false
-    MagpieRefreshCatalog(web, Self.catalogScript) { [weak self, weak web] result, error in
+    MagpieRefreshCatalog(web, Self.catalogScript, ["remote":pageIsRemote]) { [weak self, weak web] result, error in
       guard let self, let web, self.retained === web, self.documentID == documentID, self.catalogRevision == revision else { return }
+      if error == nil, result as? Int == -2 {
+        if self.canPresent && manual { self.host?.setNotice("部分插件读取失败，已显示可用的页面。请检查安装状态后重试。") }
+        return
+      }
       guard error == nil, let count = result as? Int, count >= 0 else {
         if self.canPresent && manual { self.host?.setNotice("页面插件目录未能读取，请重试。已保留现有入口。") }
         return
@@ -364,6 +381,7 @@ final class NativePageSession: ObservableObject {
   try {
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(false), 12000) })
     if (await Promise.race([load(), timeout]) === false) return -1
+    if (!remote) return window.magpieCatalogSize?.() ?? -1
     const nav = document.querySelector('#nav')
     if (!nav) return -1
     window.dispatchEvent(new Event('magpie-plugin-index'))

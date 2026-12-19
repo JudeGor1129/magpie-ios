@@ -45,6 +45,9 @@ def apply(root: Path) -> None:
   gateway: Path = plugins / 'gateway.go'
   edit(gateway, '\n\t"sync"\n', '\n')
   edit(gateway, '\n\t"context"\n', '\n')
+  edit(gateway, '\tfor _, e := range Load().Plugins {\n\t\tif !e.Off && Gateway(Target(e.Spec)) != "" {', """  catalog,_ := IOSActiveCatalog()
+  for _, e := range catalog.Entries {
+    if root:=catalog.Resolve(e.Spec); root!="" && Gateway(root)!="" {""")
   edit(gateway, '// GatewayStates asks', '', '// HasGateway avoids')
   edit(gateway, '// GatewayRun belongs', '', '// SignInEvent is')
   source: str = gateway.read_text()
@@ -130,32 +133,49 @@ func compile(e plugin.Entry, file string) (*mw, error) {''')
   }
   pluginsList.path''')
   edit(pages, 'func windowParts() (pages []pluginPage, panels []pluginPanel) {', '''func windowParts() ([]pluginPage, []pluginPanel) {
-  pages, panels, _ := iosWindowParts()
+  pages, panels, _, _ := iosWindowParts()
   return pages, panels
 }
 
-func iosWindowParts() (pages []pluginPage, panels []pluginPanel, failure error) {''')
-  edit(pages, '\tfor _, e := range plugin.Load().Plugins {\n\t\tif e.Off {\n\t\t\tcontinue\n\t\t}\n\t\tw, only := plugin.Window(plugin.Target(e.Spec))', '''  list,err := plugin.LoadNow()
-  if err!=nil {return nil,nil,err}
-  roots,err := plugin.IOSWindowPackages(list.Plugins)
-  if err!=nil {return nil,nil,err}
-  for _,e:=range list.Plugins {
-    if e.Off {continue}
-    root:=roots[e.Spec]
-    if root=="" {root=plugin.Target(e.Spec)}
+func iosWindowParts() (pages []pluginPage, panels []pluginPanel, partial bool, failure error) {''')
+  edit(pages, '\tfor _, e := range plugin.Load().Plugins {\n\t\tif e.Off {\n\t\t\tcontinue\n\t\t}\n\t\tw, only := plugin.Window(plugin.Target(e.Spec))', '''  catalog,err := plugin.IOSActiveCatalog()
+  if err!=nil {return nil,nil,false,err}
+  for _,e:=range catalog.Entries {
+    root:=catalog.Resolve(e.Spec)
+    if root=="" {continue}
     w,only:=plugin.Window(root)''')
-  edit(pages, '\treturn pages, panels\n}', '\treturn pages, panels, nil\n}')
-  edit(pages, '\t\tout := pluginPages()', '''    out,_,err:=iosWindowParts()
+  edit(pages, '\treturn pages, panels\n}', '\treturn pages, panels, catalog.Incomplete, nil\n}')
+  edit(pages, '\t\tout := pluginPages()', '''    out,panels,partial,err:=iosWindowParts()
     if err!=nil { http.Error(rw,"plugin catalog unavailable",http.StatusServiceUnavailable);return }''')
-  edit(pages, '\t\t_, out := windowParts()', '''    _,out,err:=iosWindowParts()
+  edit(pages, '\t\t_, out := windowParts()', '''    _,out,_,err:=iosWindowParts()
     if err!=nil { http.Error(rw,"plugin catalog unavailable",http.StatusServiceUnavailable);return }''')
+  edit(pages, '\t\tname := plugin.PackageName(e.Spec)', '\t\tname := plugin.PackageName(root)')
+  edit(pages, 'p.Title = cmp.Or(plugin.InstalledName(e.Spec), plugin.ShortName(name))\n\t\t\t}\n\t\t\tif spec.Icon', 'p.Title = cmp.Or(plugin.InstalledName(root), plugin.ShortName(name))\n\t\t\t}\n\t\t\tif spec.Icon')
+  edit(pages, 'p.Title = cmp.Or(plugin.InstalledName(e.Spec), plugin.ShortName(name))\n\t\t\t}\n\t\t\tif p.Slot', 'p.Title = cmp.Or(plugin.InstalledName(root), plugin.ShortName(name))\n\t\t\t}\n\t\t\tif p.Slot')
+  edit(pages, '\t\twriteJSON(rw, out)\n\t})\n\tmux.HandleFunc("POST /api/plugin-pages/arrange",', """    if r.URL.Query().Get("catalog")=="1" {
+      if panels==nil {panels=[]pluginPanel{}}
+      rw.Header().Set("Cache-Control","no-store")
+      writeJSON(rw,map[string]any{"version":1,"pages":out,"panels":panels,"incomplete":partial})
+      return
+    }
+    writeJSON(rw,out)
+  })
+  mux.HandleFunc("POST /api/plugin-pages/arrange",""")
   asset: Path = gui / 'assets/pluginpages.js'
-  edit(asset, '  async function load() {\n    loadPanels();', '''  let sequence = 0
-  async function load() {
-    const request = ++sequence
-    loadPanels(request);''')
-  edit(asset, 'try { list = await api("plugin-pages"); } catch { return; }', '''try { list = await api("plugin-pages"); } catch { return false; }
-    if (request !== sequence || !Array.isArray(list) || list.some(e => !e || typeof e.key !== 'string')) return false''')
+  edit(asset, '  async function load() {\n    loadPanels();', (overlay / 'catalog.js').read_text() + '  function applyPages(list) {\n', '    const nav = $("#nav");')
+  edit(asset, '    const m = ev.data;', """    const m = ev.data;
+    if (!current && m?.magpie === 1 && typeof m.method === 'string' && !['size','error','theme','hello'].includes(m.method)) {
+      if (m.method === 'usage.v2') {
+        const port = ev.ports[0]
+        if (port) {
+          try { port.postMessage({v:2,error:'DENIED'}) } finally { port.close() }
+        }
+      } else post(ev.source,{id:m.id,error:'Plugin catalog unavailable'})
+      return
+    }""")
+  edit(asset, '    if (!p) return undefined;', '    if (!current || !p || p.gone) return undefined;')
+  edit(asset, '  magpie.actions = (menu, context) => {', '  magpie.actions = (menu, context) => {\n    if (!current) return []')
+  edit(asset, '  async function loadPanels() {', '  function applyPanels(list) {\n', '    panelList = list;')
   edit(asset, '    for (const b of nav.querySelectorAll("button[data-plugin-page]")) if (!keys.has(b.dataset.view)) b.remove();', '''    const buttons = new Map()
     for (const button of nav.querySelectorAll('button[data-plugin-page]')) {
       const key = button.dataset.view
@@ -163,13 +183,25 @@ func iosWindowParts() (pages []pluginPage, panels []pluginPanel, failure error) 
       else button.remove()
     }''')
   edit(asset, '      let b = nav.querySelector(`button[data-plugin-page][data-view="${e.key}"]`);', '      let b = buttons.get(e.key);')
-  edit(asset, '  async function loadPanels() {', '  async function loadPanels(request) {')
-  edit(asset, '    panelList = list;', '    if (request !== sequence) return;\n    panelList = list;')
   edit(gui / 'assets/plugins.js', '  async function refresh() {', '''  async function refresh() {
     window.dispatchEvent(new Event('magpie-plugin-change'))''')
-  edit(plugins / 'store.go', '\t_ = json.Unmarshal(b, &l)', '''  if err:=json.Unmarshal(b,&l); err!=nil {
-    leaveUsersOut(&l)
-    return l,err
+  store: Path = plugins / 'store.go'
+  edit(store, 'func LoadChecked() (List, error) {', '''func LoadChecked() (List, error) {
+  if os.Getenv("MAGPIE_IOS_GATEWAY")=="1" {return LoadNow()}''')
+  edit(store, 'var fields map[string]json.RawMessage', '''return checkedListBytes(b)
+}
+
+func checkedListBytes(b []byte) (List,error) {
+  var fields map[string]json.RawMessage''')
+  edit(store, 'func readList() (List, error) {', '''func readList() (List, error) {
+  mobile:=os.Getenv("MAGPIE_IOS_GATEWAY")=="1"
+  readListFile:=readListFile
+  if mobile {
+    readListFile=iosReadPluginList
   }''')
+  edit(store, '\t_ = json.Unmarshal(b, &l)', '''  if mobile {
+    l,err=checkedListBytes(b)
+    if err!=nil {return List{},err}
+  } else if err:=json.Unmarshal(b,&l); err!=nil {return List{},err}''')
   edit(assets / 'plugins.js', '    if (JSON.stringify([mine, providers?.plugins]) === was) return;', '''    if (JSON.stringify([mine, providers?.plugins]) === was) return;
     window.dispatchEvent(new Event('magpie-plugin-change'))''')

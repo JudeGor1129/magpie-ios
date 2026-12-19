@@ -15,7 +15,7 @@ struct NativeRootView: View {
       .tint(.indigo)
       .background(NativePalette.background.ignoresSafeArea())
       .magpieTabBehavior()
-      .onChange(of: selectedTab, initial: true) { _, tab in
+      .magpieOnChange(of: selectedTab, initial: true) { _, tab in
         model.pluginScreenIsVisible = tab == 3
         model.home.setVisible(tab == 0)
         model.plugins.setVisible(tab == 3)
@@ -23,7 +23,7 @@ struct NativeRootView: View {
           model.plugins.openLocalView("plugins")
         }
       }
-      .onChange(of: model.pluginImportRevision) { _, _ in
+      .magpieOnChange(of: model.pluginImportRevision) { _, _ in
         model.plugins.openLocalView("plugins")
         selectedTab = 3
       }

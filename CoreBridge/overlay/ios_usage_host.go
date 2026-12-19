@@ -29,8 +29,12 @@ func usageFrame(frame string) bool {
 		}
 	}
 	found := false
-	for _, e := range plugin.Load().Plugins {
-		if e.Spec == root && !e.Off {
+	catalog, err := plugin.IOSActiveCatalog()
+	if err != nil {
+		return false
+	}
+	for _, e := range catalog.Entries {
+		if e.Spec == root && catalog.Resolve(e.Spec) == root {
 			found = true
 			break
 		}

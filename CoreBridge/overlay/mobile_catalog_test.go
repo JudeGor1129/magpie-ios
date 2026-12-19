@@ -127,3 +127,63 @@ func TestIOSNPMCatalogInvalidActivation(t *testing.T) {
 		t.Fatal("original settings lost")
 	}
 }
+
+func TestIOSNPMCatalogFailureIsolation(t *testing.T) {
+	entries := iosCatalogFixture(t, 2)
+	packageRoot, ok := IOSPackageTarget(entries[0].Spec)
+	if !ok {
+		t.Fatal("missing fixture")
+	}
+	entries[0].Off = true
+	entries = append(entries, Entry{Spec: packageRoot})
+	raw, err := json.Marshal(List{Plugins: entries})
+	if err != nil || writeWhole(ListPath(), raw) != nil {
+		t.Fatal("fixture")
+	}
+	registry, err := os.ReadFile(iosNPMRegistryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = writeWhole(iosNPMRegistryPath(), []byte(`{"packages":`)); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := IOSActiveCatalog()
+	if err != nil || len(catalog.Entries) != 2 || catalog.Entries[0].Spec != entries[1].Spec {
+		t.Fatalf("activation: %v", err)
+	}
+	if catalog.Resolve(entries[1].Spec) != "" || !catalog.Incomplete || catalog.Resolve(packageRoot) != packageRoot {
+		t.Fatal("registry failure leaked to independent local package")
+	}
+	if err = writeWhole(iosNPMRegistryPath(), registry); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := IOSActiveCatalog()
+	if err != nil || restored.Resolve(entries[1].Spec) == "" || restored.Incomplete {
+		t.Fatal("registry did not recover")
+	}
+	if catalog.Resolve(entries[1].Spec) != "" {
+		t.Fatal("mixed registry generations")
+	}
+	if err = writeWhole(ListPath()+".bak", raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []string{`{`, `null`, `{}`, `{"plugins":null}`, `{"plugins":[null]}`, `{"plugins":[{"spec":"a","off":null}]}`, `{"plugins":[{"spec":"a"},{"off":"false"}]}`} {
+		if err = writeWhole(ListPath(), []byte(broken)); err != nil {
+			t.Fatal(err)
+		}
+		active, err := IOSActiveCatalog()
+		if err == nil || len(active.Entries) != 0 || len(Load().Plugins) != 0 {
+			t.Fatal("unverified activation reused")
+		}
+		if err = SetOff(entries[1].Spec, true); err == nil {
+			t.Fatal("invalid list was overwritten")
+		}
+	}
+	if err = writeWhole(ListPath(), []byte(`{"plugins":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := IOSActiveCatalog()
+	if err != nil || len(empty.Entries) != 0 || empty.Incomplete {
+		t.Fatal("valid removal was ignored")
+	}
+}

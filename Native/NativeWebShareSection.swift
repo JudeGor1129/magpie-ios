@@ -60,7 +60,7 @@ struct NativeWebShareSection: View {
     } footer: {
       Text(info.enabled ? "其他设备连入同一 Wi-Fi 或此 iPhone 的个人热点后，在浏览器打开上方地址，输入网页密钥。请让 Magpie 保持在前台。" : "多台设备可在浏览器中使用完整管理页。网页密钥与 API 密钥分开，重启 App 后共享自动关闭。")
     }
-    .onChange(of: info, initial: true) { previous, current in
+    .magpieOnChange(of: info, initial: true) { previous, current in
       if !current.addresses.contains(selectedHost) || current.enabled {
         selectedHost = current.addresses.contains(current.host) ? current.host : current.addresses.first ?? ""
       }

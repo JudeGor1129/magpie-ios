@@ -4,7 +4,7 @@
     return !p.context && p.entry.reads?.includes('chatgpt:usage') && p.entry.name === 'magpie-chatgpt-usage' && p.frame?.isConnected && !p.gone
   }
   function usageVisible(p, frame) {
-    return usageFront && !document.hidden && usagePage(p) && p.shown && p.frame === frame && frame.src === new URL(framed(p.entry.url), location.href).href && frame.closest('main.view:not([hidden])') && frame.getClientRects().length > 0
+    return !!current && usageFront && !document.hidden && usagePage(p) && p.shown && p.frame === frame && frame.src === new URL(framed(p.entry.url), location.href).href && frame.closest('main.view:not([hidden])') && frame.getClientRects().length > 0
   }
   async function usageCall(p, request) {
     const frame = p.frame

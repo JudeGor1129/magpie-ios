@@ -9,27 +9,35 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-base: str = '5f2bc9f11be8e67866c1a7110d36a103fde41c83'
+base: str = '56746fc1462cd6a2b7503ff4d0a9a83742ccefc7'
 root: Path = Path.cwd()
 device: str = sys.argv[1]
 output: Path = root / 'build/full/tests/page-timing.json'
 result: dict[str, Any] = {'baseline': base, 'revision': os.environ['GITHUB_SHA'], 'simulator': device, 'timing': 'XCUITest end-to-end seconds including taps, animations and accessibility waits', 'rss': 'peak sampled simulator Magpie process KiB, excludes WebContent'}
 assert os.environ.get('GITHUB_ACTIONS') == 'true'
-subprocess.run(['git', 'diff', '--exit-code', base, 'HEAD', '--', 'UPSTREAM_SHA'], check=True, stdout=subprocess.DEVNULL)
+pins: dict[str,str] = {rev: subprocess.check_output(['git','show',rev+':UPSTREAM_SHA'],text=True).strip() for rev in (base,'HEAD')}
+if any(not re.fullmatch('[0-9a-f]{40}', pin) for pin in pins.values()):
+  raise RuntimeError('Invalid benchmark source revision')
+if subprocess.check_output(['git','-C','build/upstream','rev-parse','HEAD'],text=True).strip()!=pins['HEAD']:
+  raise RuntimeError('Benchmark candidate core is not the pinned checkout')
+result['upstream'] = {'before': pins[base], 'after': pins['HEAD']}
 result['core'] = 'Each revision uses its own pinned core'
 
 def sample(rev: str, independent: bool) -> dict[str, Any]:
   with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
     work: Path = Path(tmp)
     archive: Path = work / 'source.tar'
-    subprocess.run(['git', 'archive', '--output', str(archive), rev, 'Native', 'MagpieApp', 'MagpieShare', 'Tests', 'project-full.yml', 'CoreBridge'], check=True)
+    subprocess.run(['git', 'archive', '--output', str(archive), rev, 'Native', 'MagpieApp', 'MagpieShare', 'Tests', 'project-full.yml', 'CoreBridge', 'UPSTREAM_SHA'], check=True)
     subprocess.run(['tar', '-xf', str(archive)], cwd=work, check=True)
     (work / 'build/core').mkdir(parents=True)
     if rev == 'HEAD':
       shutil.copytree(root / 'build/core/MagpieCore.xcframework', work / 'build/core/MagpieCore.xcframework')
     else:
-      env: dict[str,str] = dict(os.environ, UPSTREAM_DIR=str(root / 'build/upstream'))
+      upstream: Path = (root if pins[rev] == pins['HEAD'] else work) / 'build/upstream'
+      env: dict[str,str] = dict(os.environ, UPSTREAM_DIR=str(upstream))
       subprocess.run(['bash', 'CoreBridge/build.sh', 'simulator'], cwd=work, env=env, check=True)
+      if subprocess.check_output(['git','-C',str(upstream),'rev-parse','HEAD'],text=True).strip()!=pins[rev]:
+        raise RuntimeError('Benchmark baseline core is not the pinned checkout')
       subprocess.run(['xcodebuild', '-create-xcframework', '-library', 'build/core/simulator/libMagpieCore.a', '-headers', 'build/core/include', '-output', 'build/core/MagpieCore.xcframework'], cwd=work, check=True)
     shutil.copyfile(root / 'ci/full/PageTiming.swift', work / 'Tests/UI/PageTiming.swift')
     gen: Path = Path(os.environ['RUNNER_TEMP']) / 'magpie-full-xcodegen/.build/release/xcodegen'

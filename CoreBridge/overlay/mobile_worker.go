@@ -107,15 +107,12 @@ func (vm *mobileVM) reserveWorker(service bool) (*iosWorker, error) {
 	if count >= 2 {
 		return nil, errMobile
 	}
-	installed, err := LoadNow()
+	installed, err := IOSActiveCatalog()
 	if err != nil {
 		return nil, errMobile
 	}
-	for _, e := range installed.Plugins {
-		if e.Off {
-			continue
-		}
-		entry, ok := mobileProviderEntry(e.Spec)
+	for _, e := range installed.Entries {
+		entry, ok := installed.provider(e)
 		if !ok || entry != vm.file || filepath.Dir(entry) != vm.bundleRoot {
 			continue
 		}

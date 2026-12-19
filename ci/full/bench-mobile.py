@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "build/core/source"
 UPSTREAM = ROOT / os.environ.get("UPSTREAM_DIR", "build/upstream")
 REPORT = ROOT / "build/full/tests"
-PIN = "47b14ccb35d2bc91afae4532be212b2216d706ae"
+PIN: str = (ROOT / "UPSTREAM_SHA").read_text().strip()
 
 
 def command(*args: str) -> str:
@@ -30,8 +30,8 @@ def original(file: str, name: str, alias: str) -> str:
 
 
 def sample() -> str:
-  if (ROOT / "UPSTREAM_SHA").read_text().strip() != PIN:
-    raise RuntimeError("Unexpected upstream revision for 5ab044d")
+  if command("git", "-C", str(UPSTREAM), "rev-parse", "HEAD") != PIN:
+    raise RuntimeError("Unexpected upstream revision for library benchmark")
   source = Path(__file__).with_suffix(".go").read_text()
   source += "\n" + original("skills", "unhiddenFirst", "originalUnhidden")
   source += "\n" + original("skillnew", "skillDirsIn", "originalDirs").replace("unhiddenFirst(", "originalUnhidden(")
@@ -81,7 +81,7 @@ def main() -> None:
                     "delta_ns": b - a, "reduction_pct": 100 * (1 - b / a), "met_100x": a >= 100 * b}
     print(f"{name}: {a / 1e6:.4f} -> {b / 1e6:.4f} ms/op ({a / b:.2f}x)")
   summary = {
-    "base_commit": "5ab044d", "upstream": PIN, "candidate": os.getenv("GITHUB_SHA"),
+    "base_commit": PIN, "upstream": PIN, "candidate": os.getenv("GITHUB_SHA"),
     "host": platform.platform(), "cpu": platform.machine(), "go": command("go", "version"),
     "tags": "nogui", "warmups": 2, "rounds": 12, "order": "AB/BA", "parity": True,
     "fixtures": {"skillDirsIn": "generated flat tree of unique embedded market_skills.json skill IDs, sorted prefixes, base=skills, only SKILL.md blobs",

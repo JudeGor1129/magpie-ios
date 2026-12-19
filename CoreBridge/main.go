@@ -156,7 +156,7 @@ func MagpieStart(rootPath *C.char) (result *C.char) {
 	}
 	var web *gui.Web
 	var err error
-	web, err = gui.StartWeb("127.0.0.1:0", "ios-47b14ccb35d2")
+	web, err = gui.StartWeb("127.0.0.1:0", iosCoreVersion)
 	if err != nil {
 		log.Printf("core: web startup failed (%T)", err)
 		runtimeError = "Magpie local web server could not start; see logs/core.log"

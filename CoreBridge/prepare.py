@@ -8,8 +8,10 @@ import subprocess
 from pathlib import Path
 
 UPSTREAM_URL: str = "https://github.com/yetone/magpie.git"
-UPSTREAM_SHA: str = "47b14ccb35d2bc91afae4532be212b2216d706ae"
 REPOSITORY: Path = Path(__file__).resolve().parents[1]
+UPSTREAM_SHA: str = (REPOSITORY / "UPSTREAM_SHA").read_text().strip()
+if len(UPSTREAM_SHA) != 40 or any(ch not in "0123456789abcdef" for ch in UPSTREAM_SHA):
+  raise ValueError("Invalid pinned upstream SHA")
 SOURCE: Path = Path(os.environ.get("UPSTREAM_DIR", str(REPOSITORY / "build" / "upstream"))).resolve()
 DESTINATION: Path = REPOSITORY / "build" / "core" / "source"
 
@@ -94,10 +96,10 @@ def prepare(source: Path | None) -> None:
   write("internal/gateway/ios_mobile.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway.go").read_text())
   write("internal/gateway/ios_gateway_batch.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch.go").read_text())
   write("internal/gateway/ios_gateway_batch_test.go", (REPOSITORY / "CoreBridge" / "overlay" / "ios_gateway_batch_test.go").read_text())
-  replace("internal/gateway/lan.go", 'if remote && !remoteKeyed() {', 'if remote && !remoteKeyed() && !iosShared(r) {')
+  replace("internal/gateway/lan.go", 'if remote && !keyedFrom(r) {', 'if remote && !keyedFrom(r) && !iosShared(r) {')
   replace("internal/gateway/lan.go", 'if remote || managedKey(r) {', 'if remote || managedKey(r) || iosKeyRequired(r) {')
   replace("internal/gateway/lan.go", 'if !ok && !local(r) {', 'if !ok && (!local(r) || iosKeyRequired(r)) {')
-  replace("internal/gateway/lan.go", 'func callerGuard(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif access.Caller(r.Context()).KeyID == "" && managedKey(r) && (local(r) || remoteKeyed()) {', 'func callerGuard(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif access.Caller(r.Context()).KeyID == "" && ((managedKey(r) && (local(r) || remoteKeyed())) || iosKeyRequired(r)) {')
+  replace("internal/gateway/lan.go", 'func callerGuard(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif access.Caller(r.Context()).KeyID == "" && managedKey(r) && (local(r) || keyedFrom(r)) {', 'func callerGuard(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif access.Caller(r.Context()).KeyID == "" && ((managedKey(r) && (local(r) || keyedFrom(r))) || iosKeyRequired(r)) {')
   replace("internal/gui/api.go", 'if err := access.ConfigureLAN(in.On, in.NewKey); err != nil {', '''if os.Getenv("MAGPIE_IOS_GATEWAY") == "1" {
       fail(rw, errors.New("请在 iOS 底部的设置中管理局域网共享"))
       return
@@ -118,11 +120,6 @@ def prepare(source: Path | None) -> None:
   content = content.replace('    "Agents": "Agent",\n', '    "Agents": "智能体",\n', 1)
   content = content.replace('    "Artifacts": "Artifacts",\n', '    "Artifacts": "制品",\n', 1)
   write(path, content)
-  path = "internal/pii/guard/coreml/coreml_darwin.go"
-  content: str = original(path)
-  content = content.replace("@available(macOS 13, *)", "@available(iOS 16.0, macOS 13.0, *)")
-  content = content.replace("@available(macOS 14.4, *)", "@available(iOS 17.4, macOS 14.4, *)")
-  write(path, content)
   gui_overlay: Path = REPOSITORY / "CoreBridge" / "overlay" / "gui_ios.go"
   gui_content: str = gui_overlay.read_text()
   if not gui_content.startswith("//go:build nogui\n"):
@@ -131,6 +128,7 @@ def prepare(source: Path | None) -> None:
   write("internal/gui/bridge_host.go", gui_content.replace("//go:build nogui\n", "//go:build nogui && !ios\n", 1))
   bridge: Path = DESTINATION / "cmd" / "magpieios"
   bridge.mkdir(parents=True, exist_ok=True)
+  write("cmd/magpieios/revision.go", f'package main\n\nconst iosCoreVersion = "ios-{UPSTREAM_SHA[:12]}"\n')
   filename: str
   for filename in ("main.go", "gateway_batch.go", "lan.go", "web_share.go", "log.go", "startup.go", "plugins.go", "free.c"):
     shutil.copyfile(REPOSITORY / "CoreBridge" / filename, bridge / filename)
@@ -142,9 +140,13 @@ def prepare(source: Path | None) -> None:
   from mobile_perf import apply as optimize_library
   from mobile_library import apply as install_library
   from mobile_plugins import apply as install_plugins
+  from mobile_proxy import apply as install_proxy
+  from mobile_legacy import apply as install_legacy
   optimize_library(DESTINATION)
   install_library(DESTINATION)
   install_plugins(DESTINATION)
+  install_proxy(DESTINATION)
+  install_legacy(DESTINATION)
   include: Path = REPOSITORY / "build" / "core" / "include"
   include.mkdir(parents=True, exist_ok=True)
   shutil.copyfile(REPOSITORY / "CoreBridge" / "MagpieCore.h", include / "MagpieCore.h")

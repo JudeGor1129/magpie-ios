@@ -19,11 +19,17 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(loading.waitForNonExistence(timeout: 20), file: file, line: line)
     XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 20), file: file, line: line)
     menu.tap()
-    if !ready.waitForExistence(timeout: 5), !app.buttons["本机 Magpie"].exists, menu.isHittable {
+    if !ready.waitForExistence(timeout: 5), !app.buttons["切换页面"].exists, menu.isHittable {
       capture(app, "Magpie-Menu-Not-Expanded")
       if !ready.exists, menu.isHittable { menu.tap() }
     }
     XCTAssertTrue(ready.waitForExistence(timeout: 12), file: file, line: line)
+  }
+
+  private func expandMenu(_ app: XCUIApplication, _ title: String, _ id: String) {
+    let item = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", id, title)).firstMatch
+    XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    item.tap()
   }
 
   private func assertPage(_ title: String, in app: XCUIApplication) {
@@ -144,6 +150,10 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertFalse(web.staticTexts["没有找到 Agent"].exists)
     XCTAssertFalse(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "安装其他 Agent")).firstMatch.exists)
     openPageMenu(app)
+    XCTAssertFalse(app.buttons["本机 Magpie"].exists)
+    XCTAssertFalse(app.buttons["magpie.web.back"].exists)
+    capture(app, "Magpie-Local-Compact-Menu")
+    expandMenu(app, "切换页面", "magpie.web.pages")
     XCTAssertTrue(app.buttons["供应商"].firstMatch.waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["智能体"].exists)
     capture(app, "Magpie-Local-Providers-Menu")
@@ -160,7 +170,9 @@ final class NativeSmokeTests: XCTestCase {
     assertPage("网页设置", in: app)
     capture(app, "Magpie-Web-Settings")
     openPageMenu(app)
-    app.buttons["返回上一页"].firstMatch.tap()
+    let back: XCUIElement = app.buttons["magpie.web.back"].firstMatch
+    XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    back.tap()
     assertPage("路由", in: app)
     let groups = web.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR identifier == %@", "路由组", "rtToGroups")).firstMatch
     XCTAssertTrue(groups.waitForExistence(timeout: 15))
@@ -174,6 +186,7 @@ final class NativeSmokeTests: XCTestCase {
     let after: UUID = try loadedDocument("路由组", in: app, replacing: before)
     XCTAssertNotEqual(after, before, "刷新必须更换主文档标识")
     openPageMenu(app)
+    expandMenu(app, "切换页面", "magpie.web.pages")
     XCTAssertTrue(app.buttons["路由组"].firstMatch.waitForExistence(timeout: 10))
     capture(app, "Magpie-Groups-Menu-After-Reload")
     app.buttons["供应商"].firstMatch.tap()
@@ -262,7 +275,7 @@ final class NativeSmokeTests: XCTestCase {
     let originalHeight = web.frame.height
     capture(app, "Magpie-Providers-Tab-Spacing")
     let menu: XCUIElement = app.buttons["magpie.web.instanceMenu"].firstMatch
-    let menuItem: XCUIElement = app.buttons["本机 Magpie"].firstMatch
+    let menuItem: XCUIElement = app.buttons["切换页面"].firstMatch
     for _ in 0..<2 {
       XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 10))
       menu.tap()
@@ -539,6 +552,8 @@ final class NativeSmokeTests: XCTestCase {
     screenshot.lifetime = .keepAlways
     add(screenshot)
     openPageMenu(app)
+    expandMenu(app, "更多操作", "magpie.web.more")
+    capture(app, "Magpie-Menu-More")
     let browser: XCUIElement = app.buttons["magpie.web.browser"].firstMatch
     if browser.waitForExistence(timeout: 2) { browser.tap() } else { app.buttons["内置浏览器"].tap() }
     let address: XCUIElement = app.textFields["magpie.browser.address"]
@@ -642,6 +657,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
     XCTAssertTrue(web.waitForExistence(timeout: 60))
     openPageMenu(app)
+    expandMenu(app, "切换页面", "magpie.web.pages")
     let library: XCUIElement = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "magpie.web.library", "资源库")).firstMatch
     XCTAssertTrue(library.waitForExistence(timeout: 10))
     library.tap()

@@ -95,6 +95,8 @@ jobs:
             build/full/tests/page-timing.json
             build/full/tests/plugin-summary.json
             build/full/tests/legacy.json
+            build/full/tests/legacy17.json
+            build/full/tests/legacy16.json
             build/full/tests/bench-catalog.json
             build/full/tests/bench-mobile.json
             build/full/tests/bench-mobile.log

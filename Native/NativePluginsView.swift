@@ -149,7 +149,7 @@ struct NativePluginsScreen: View {
         }
       }
     }
-    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: selectedMode)
+    .animation(reduceMotion ? nil : .magpieNavigation, value: selectedMode)
     .onAppear {
       if session.pageIsRemote {
         selectedMode = .remote
@@ -158,15 +158,15 @@ struct NativePluginsScreen: View {
         activateLocalPlugins()
       }
     }
-    .onChange(of: model.pluginImportRevision) { _, _ in
+    .magpieOnChange(of: model.pluginImportRevision) { _, _ in
       selectedMode = .local
       showingRemotePage = false
     }
-    .onChange(of: session.pageIsRemote) { _, isRemote in
+    .magpieOnChange(of: session.pageIsRemote) { _, isRemote in
       selectedMode = isRemote ? .remote : .local
       showingRemotePage = isRemote
     }
-    .onChange(of: model.localState) { _, state in
+    .magpieOnChange(of: model.localState) { _, state in
       guard openLocalWhenReady || (model.pluginScreenIsVisible && selectedMode == .local && session.pageURL == nil) else { return }
       switch state {
       case .running:
@@ -229,10 +229,10 @@ struct NativePluginsScreen: View {
       }
     }
     .modifier(NativeIncomingPluginModifier(model: model, inPluginsScreen: true))
-    .onChange(of: model.notice != nil && model.pluginScreenIsVisible && !model.incomingSheetActive && !showingHelp, initial: true) { _, visible in
+    .magpieOnChange(of: model.notice != nil && model.pluginScreenIsVisible && !model.incomingSheetActive && !showingHelp, initial: true) { _, visible in
       showingNotice = visible
     }
-    .onChange(of: model.selectedDocumentURL) { _, url in
+    .magpieOnChange(of: model.selectedDocumentURL) { _, url in
       if let url, model.pluginScreenIsVisible { shareItem = NativeShareItem(url: url) }
     }
     .sheet(item: $shareItem) { item in
@@ -247,7 +247,7 @@ struct NativePluginsScreen: View {
   }
 
   private var localPageUnavailable: some View {
-    ContentUnavailableView {
+    NativeUnavailableView {
       Label("本机插件页未打开", systemImage: "puzzlepiece.extension")
     } description: {
       Text("当前页面属于远程实例。选择本机模式会尝试启动本地核心，并打开本机 Magpie 原版插件页。")
@@ -275,7 +275,7 @@ struct NativePluginsScreen: View {
       .padding(.bottom, 12)
 
       if model.remoteConnections.isEmpty {
-        ContentUnavailableView(
+        NativeUnavailableView(
           "没有已保存的远程实例",
           systemImage: "network",
           description: Text("请先前往“连接”标签添加远程 Magpie，并保存 Web 管理登录链接或密钥。")
@@ -333,7 +333,7 @@ struct NativePluginsScreen: View {
     case .stopped:
       return "pause.circle"
     case .starting:
-      return "arrow.trianglehead.2.clockwise"
+      return NativePalette.startingSymbol
     case .running:
       return "checkmark.circle.fill"
     case .stopping:

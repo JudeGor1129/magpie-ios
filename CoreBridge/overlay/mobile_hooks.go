@@ -28,12 +28,12 @@ var mobileStats = struct {
 }{bySpec: make(map[string]GatewayState)}
 
 func GatewayStates(ctx context.Context) map[string]GatewayState {
-	list := Load().Plugins
+	catalog, _ := IOSActiveCatalog()
 	mobileStats.Lock()
 	defer mobileStats.Unlock()
 	out := make(map[string]GatewayState)
-	for _, e := range list {
-		if item, ok := mobileStats.bySpec[e.Spec]; ok && !e.Off {
+	for _, e := range catalog.Entries {
+		if item, ok := mobileStats.bySpec[e.Spec]; ok {
 			out[e.Spec] = item
 		}
 	}
@@ -93,23 +93,29 @@ func GatewayBegin(ctx context.Context, body []byte, info GatewayContext) *Gatewa
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	run := &GatewayRun{Body: body, Quiet: true, budget: budget}
-	for _, e := range Load().Plugins {
+	catalog, _ := IOSActiveCatalog()
+	for _, e := range catalog.Entries {
 		if ctx.Err() != nil {
 			break
 		}
-		if e.Off || mobileHookEntry(e.Spec) == "" {
+		root := catalog.Resolve(e.Spec)
+		if root == "" {
 			continue
 		}
-		run.apply(ctx, e, &info)
+		file := mobileHookEntry(root)
+		if file == "" {
+			continue
+		}
+		run.apply(ctx, e, &info, file)
 	}
 	return run
 }
 
-func (r *GatewayRun) apply(parent context.Context, e Entry, info *GatewayContext) {
+func (r *GatewayRun) apply(parent context.Context, e Entry, info *GatewayContext, file string) {
 	ctx, cancel := context.WithTimeout(parent, gatewayTimeout(e.Options))
 	defer cancel()
 	start := time.Now()
-	vm, err := mobileOpen(ctx, mobileHookEntry(e.Spec))
+	vm, err := mobileOpen(ctx, file)
 	var result struct {
 		Body                   json.RawMessage
 		Skip, Changed, Observe bool
@@ -205,12 +211,18 @@ func GatewaySignIn(ctx context.Context, ev SignInEvent) {
 	go func() {
 		total, stop := context.WithTimeout(context.WithoutCancel(ctx), gatewayWait())
 		defer stop()
-		for _, e := range Load().Plugins {
-			if e.Off || mobileHookEntry(e.Spec) == "" {
+		catalog, _ := IOSActiveCatalog()
+		for _, e := range catalog.Entries {
+			root := catalog.Resolve(e.Spec)
+			if root == "" {
+				continue
+			}
+			file := mobileHookEntry(root)
+			if file == "" {
 				continue
 			}
 			deadline, cancel := context.WithTimeout(total, gatewayTimeout(e.Options))
-			if vm, err := mobileOpen(deadline, mobileHookEntry(e.Spec)); err == nil {
+			if vm, err := mobileOpen(deadline, file); err == nil {
 				if e.Options == nil {
 					e.Options = map[string]any{}
 				}

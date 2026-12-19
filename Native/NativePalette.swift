@@ -3,6 +3,13 @@ import UIKit
 import WebKit
 
 enum NativePalette {
+  static let startingSymbol = symbol("arrow.trianglehead.2.clockwise", fallback: "arrow.triangle.2.circlepath")
+  static let accountSymbol = symbol("person.2.crop.square.stack", fallback: "person.2")
+
+  private static func symbol(_ name: String, fallback: String) -> String {
+    UIImage(systemName: name) == nil ? fallback : name
+  }
+
   static let uiBackground: UIColor = adaptive(light: 0xF4F4F6, dark: 0x1A1A1E)
   static let background: Color = Color(uiColor: uiBackground)
   static let card: Color = Color(uiColor: adaptive(light: 0xFFFFFF, dark: 0x232327))
@@ -46,10 +53,14 @@ extension View {
     }
   }
 
+  @ViewBuilder
   func magpieSheet() -> some View {
-    self
-      .background(NativePalette.background.ignoresSafeArea())
-      .presentationBackground(NativePalette.background)
+    let sheet = self.background(NativePalette.background.ignoresSafeArea())
+    if #available(iOS 16.4, *) {
+      sheet.presentationBackground(NativePalette.background)
+    } else {
+      sheet
+    }
   }
 }
 

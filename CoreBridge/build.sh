@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLATFORM="${1:-all}"
-MINIMUM_IOS="${MAGPIE_IOS_MIN_VERSION:-17.0}"
+MINIMUM_IOS="${MAGPIE_IOS_MIN_VERSION:-16.0}"
 GO="${GO_BINARY:-go}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then

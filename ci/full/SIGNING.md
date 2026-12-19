@@ -32,7 +32,7 @@ or replace the existing workflows, `project.yml`, or repository README.
   Scheme: `MagpieFull`; app target: `Magpie`; product: `Magpie.app`;
   unit test target: `MagpieTests`; UI test target: `MagpieUITests`.
 - Xcode is fixed to `/Applications/Xcode_26.3.app/Contents/Developer` on `macos-15`,
-  providing iOS 26 SDK support while the project still deploys to iOS 17.
+  providing iOS 26 SDK support while the project still deploys to iOS 16.
   Missing Xcode fails instead of silently falling back to an older SDK.
 - The exact Go version comes from the pinned upstream `go.mod`.
   `GOTOOLCHAIN=local` prevents automatic toolchain substitution.

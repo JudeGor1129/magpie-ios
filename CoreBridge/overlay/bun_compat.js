@@ -45,7 +45,7 @@ class MobileResponse {
   async arrayBuffer() {
     this.bodyUsed = true
     const bytes = this._bytes || (this._base64 ? Buffer.from(this._base64,'base64') : mobileUtf8(this._text ?? ''))
-    return bytes.slice().buffer
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
   }
   clone() {
     return new MobileResponse({status:this.status,statusText:this.statusText,url:this.url,headers:this.headers,body:this._bytes?.slice() ?? this._text,bodyBase64:this._base64})
@@ -259,67 +259,531 @@ const Bun = Object.freeze({
   env: Object.freeze({}),
   escapeHTML: text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#x27;'})[c]),
   file: path => ({
-    text: async () => mobileIO('read', String(path)),
-    json: async () => JSON.parse(mobileIO('read', String(path))),
-    exists: async () => mobileIO('exists', String(path))
+    text: async () => mobileFS.readFileSync(String(path), 'utf8'),
+    json: async () => JSON.parse(mobileFS.readFileSync(String(path), 'utf8')),
+    arrayBuffer: async () => mobileFS.readFileSync(String(path)).buffer,
+    bytes: async () => new Uint8Array(mobileFS.readFileSync(String(path))),
+    exists: async () => mobileFS.existsSync(String(path))
   }),
-  write: async (path, text) => mobileIO('write', String(path), String(text))
+  write: async (path, data) => { mobileFS.writeFileSync(String(path), data); return typeof data === 'string' ? Buffer.byteLength(data) : (data?.byteLength ?? 0) }
 })
-const mobileHex = value => Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('')
-const mobileUtf8 = value => {
-  const encoded = unescape(encodeURIComponent(String(value)))
-  return Uint8Array.from(encoded, char => char.charCodeAt(0))
+const mobileBufferLimit = 32 << 20
+const mobileSize = size => {
+  if (!Number.isSafeInteger(size) || size < 0 || size > mobileBufferLimit) throw new RangeError('Invalid buffer length')
+  return size
+}
+const mobileHex = value => Uint8Array.prototype.toHex.call(value)
+const mobileEncoder = new TextEncoder()
+const mobileUtf8 = value => mobileEncoder.encode(String(value))
+const mobileDecoder = new TextDecoder('utf-8', {ignoreBOM:true})
+const mobileNormEnc = enc => {
+  const s = String(enc || 'utf8').toLowerCase()
+  if (s === 'utf-8' || s === 'utf') return 'utf8'
+  if (s === 'binary') return 'latin1'
+  if (s === 'utf-16le' || s === 'ucs2' || s === 'ucs-2') return 'utf16le'
+  return s
+}
+const mobileInteger = (value, bits, signed) => {
+  if (bits === 64) {
+    const n = BigInt(value)
+    if ((signed ? BigInt.asIntN(64, n) : BigInt.asUintN(64, n)) !== n) throw new RangeError('Integer out of range')
+    return n
+  }
+  const n = Number(value), limit = 2 ** (signed ? bits - 1 : bits)
+  if (n < (signed ? -limit : 0) || n >= limit) throw new RangeError('Integer out of range')
+  return n
 }
 class MobileBuffer extends Uint8Array {
-  static from(value, encoding = 'utf8') {
+  static from(value, encodingOrOffset = 'utf8', length) {
     if (value instanceof MobileBuffer) return new MobileBuffer(value)
-    if (value instanceof ArrayBuffer) return new MobileBuffer(new Uint8Array(value))
-    if (ArrayBuffer.isView(value) || Array.isArray(value)) return new MobileBuffer(value)
-    const text = String(value)
-    if (encoding === 'hex') {
-      const bytes = []
-      for (let index = 0; index + 1 < text.length; index += 2) bytes.push(parseInt(text.slice(index, index + 2), 16))
-      return new MobileBuffer(bytes)
+    if (value instanceof ArrayBuffer) {
+      const off = typeof encodingOrOffset === 'number' ? encodingOrOffset : 0
+      const len = typeof length === 'number' ? length : value.byteLength - off
+      return new MobileBuffer(new Uint8Array(value, off, len))
     }
-    if (encoding === 'base64' || encoding === 'base64url') return MobileBuffer.from(mobileIO('base64Decode', text, encoding), 'hex')
-    return new MobileBuffer(mobileUtf8(text))
+    if (ArrayBuffer.isView(value)) return new MobileBuffer(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+    if (Array.isArray(value)) return new MobileBuffer(value)
+    if (typeof value === 'object' && value !== null && value.type === 'Buffer' && Array.isArray(value.data)) return new MobileBuffer(value.data)
+    const text = String(value)
+    const enc = mobileNormEnc(typeof encodingOrOffset === 'string' ? encodingOrOffset : 'utf8')
+    if (enc === 'hex') {
+      const even = text.length % 2 ? text.slice(0,-1) : text
+      try { return new MobileBuffer(Uint8Array.fromHex(even).buffer) } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+        const n = even.search(/[^0-9a-f]/i)
+        return new MobileBuffer(Uint8Array.fromHex(even.slice(0, n - n % 2)).buffer)
+      }
+    }
+    if (enc === 'base64' || enc === 'base64url') {
+      const clean = text.replace(/\s+/g, '')
+      if (!clean) return new MobileBuffer(0)
+      return MobileBuffer.from(mobileIO('base64Decode', clean, enc), 'hex')
+    }
+    if (enc === 'latin1') {
+      const out = new MobileBuffer(text.length)
+      for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff
+      return out
+    }
+    if (enc === 'ascii') {
+      const out = new MobileBuffer(text.length)
+      for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0x7f
+      return out
+    }
+    if (enc === 'utf16le') {
+      const out = new MobileBuffer(text.length * 2)
+      for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i)
+        out[i * 2] = c & 0xff
+        out[i * 2 + 1] = c >>> 8
+      }
+      return out
+    }
+    if (enc !== 'utf8') throw new TypeError('Unknown encoding')
+    return new MobileBuffer(mobileUtf8(text).buffer)
   }
-  static alloc(size, fill = 0) { const out = new MobileBuffer(new Uint8Array(size)); out.fill(Number(fill) & 255); return out }
+  static alloc(size, fill = 0, encoding = 'utf8') {
+    const out = new MobileBuffer(mobileSize(size))
+    if (fill !== undefined && fill !== 0 && size > 0) {
+      if (typeof fill === 'number') out.fill(fill & 255)
+      else {
+        const pat = MobileBuffer.isBuffer(fill) ? fill : MobileBuffer.from(fill, encoding)
+        if (pat.length === 1) out.fill(pat[0])
+        else if (pat.length > 1) {
+          out.set(pat.subarray(0, size))
+          for (let n = pat.length; n < size; n *= 2) out.copyWithin(n, 0, Math.min(n, size - n))
+        }
+      }
+    }
+    return out
+  }
+  static allocUnsafe(size) { return new MobileBuffer(mobileSize(size)) }
+  static allocUnsafeSlow(size) { return new MobileBuffer(mobileSize(size)) }
   static concat(values, size) {
-    const bytes = values.flatMap(value => Array.from(value))
-    return new MobileBuffer(size === undefined ? bytes : bytes.slice(0, size))
+    const length = size === undefined ? values.reduce((n, item) => n + item.length, 0) : size
+    const out = new MobileBuffer(mobileSize(length))
+    let offset = 0
+    for (const value of values) {
+      if (!(value instanceof Uint8Array)) throw new TypeError('Expected byte array')
+      const take = Math.min(length - offset, value.length)
+      if (take > 0) out.set(take === value.length ? value : value.subarray(0,take),offset)
+      offset += take
+    }
+    return out
   }
   static isBuffer(value) { return value instanceof MobileBuffer }
-  static byteLength(value) { return mobileUtf8(value).length }
-  toString(encoding = 'utf8') {
-    if (encoding === 'hex') return mobileHex(this)
-    if (encoding === 'base64' || encoding === 'base64url') return mobileIO('base64Encode', mobileHex(this), encoding)
-    return decodeURIComponent(escape(String.fromCharCode(...this)))
+  static isEncoding(enc) { return typeof enc === 'string' && enc.length > 0 && ['utf8','hex','base64','base64url','latin1','ascii','utf16le'].includes(mobileNormEnc(enc)) }
+  static byteLength(value, encoding = 'utf8') {
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value.byteLength
+    const text = String(value), enc = mobileNormEnc(encoding)
+    if (enc === 'utf16le') return text.length * 2
+    if (enc === 'latin1' || enc === 'ascii') return text.length
+    if (enc === 'hex') return Math.floor(text.length / 2)
+    if (enc === 'base64' || enc === 'base64url') return Math.floor(text.replace(/\s+/g, '').replace(/=+$/, '').length * 3 / 4)
+    return mobileUtf8(text).byteLength
   }
+  static compare(a, b) {
+    const x = a instanceof Uint8Array ? a : MobileBuffer.from(a)
+    const y = b instanceof Uint8Array ? b : MobileBuffer.from(b)
+    const len = Math.min(x.length, y.length)
+    for (let i = 0; i < len; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1
+    return x.length === y.length ? 0 : x.length < y.length ? -1 : 1
+  }
+  compare(target, targetStart = 0, targetEnd = target.length, sourceStart = 0, sourceEnd = this.length) {
+    return MobileBuffer.compare(this.subarray(sourceStart, sourceEnd), target.subarray(targetStart, targetEnd))
+  }
+  subarray(start, end) {
+    const view = super.subarray(start, end)
+    Object.setPrototypeOf(view, MobileBuffer.prototype)
+    return view
+  }
+  slice(start, end) { return this.subarray(start, end) }
+  toString(encoding = 'utf8', start = 0, end = this.length) {
+    start = Math.max(0, start)
+    end = Math.max(0, end)
+    const view = (start === 0 && end === this.length) ? this : super.subarray(start, end)
+    const enc = mobileNormEnc(encoding)
+    if (enc === 'hex') return mobileHex(view)
+    if (enc === 'base64' || enc === 'base64url') return view.length ? mobileIO('base64Encode', mobileHex(view), enc) : ''
+    if (enc === 'utf8') return mobileDecoder.decode(view)
+    if (enc !== 'latin1' && enc !== 'ascii' && enc !== 'utf16le') throw new TypeError('Unknown encoding')
+    const wide = enc === 'utf16le', mask = enc === 'ascii' ? 127 : 255
+    const length = wide ? view.length - view.length % 2 : view.length
+    const parts = [], codes = []
+    for (let i = 0; i < length;) {
+      codes.length = 0
+      const end = Math.min(length, i + 2048)
+      while (i < end) {
+        const first = view[i++]
+        codes.push(wide ? first | (view[i++] << 8) : first & mask)
+      }
+      parts.push(String.fromCharCode(...codes))
+    }
+    return parts.join('')
+  }
+  toJSON() { return {type: 'Buffer', data: Array.from(this)} }
   equals(value) { return value instanceof Uint8Array && this.length === value.length && this.every((byte, index) => byte === value[index]) }
+  write(str, offset = 0, length, encoding = 'utf8') {
+    if (typeof offset === 'string') { encoding = offset; offset = 0; length = this.length }
+    else if (typeof length === 'string') { encoding = length; length = this.length - offset }
+    if (!Number.isInteger(offset) || offset < 0 || offset > this.length || length !== undefined && (!Number.isInteger(length) || length < 0)) throw new RangeError('Invalid buffer range')
+    const maxLen = Math.min(length === undefined ? this.length - offset : length, this.length - offset)
+    if (maxLen <= 0 || offset < 0 || offset >= this.length) return 0
+    if (mobileNormEnc(encoding) === 'utf8') return mobileEncoder.encodeInto(String(str), this.subarray(offset, offset + maxLen)).written
+    const src = MobileBuffer.from(String(str), encoding)
+    let n = Math.min(src.length, maxLen)
+    if (mobileNormEnc(encoding) === 'utf16le') n -= n % 2
+    this.set(src.subarray(0, n), offset)
+    return n
+  }
+  copy(target, targetStart = 0, sourceStart = 0, sourceEnd = this.length) {
+    if (targetStart < 0 || sourceStart < 0 || sourceStart > this.length || sourceEnd < 0) throw new RangeError('Invalid copy range')
+    const src = super.subarray(sourceStart, sourceEnd)
+    const n = Math.min(src.length, Math.max(0, target.length - targetStart))
+    if (n > 0) target.set(src.subarray(0, n), targetStart)
+    return n
+  }
+  indexOf(val, byteOffset = 0, encoding = 'utf8') {
+    if (typeof byteOffset === 'string') { encoding = byteOffset; byteOffset = 0 }
+    byteOffset = Math.trunc(byteOffset) || 0
+    if (byteOffset < 0) byteOffset = Math.max(0, this.length + byteOffset)
+    if (typeof val === 'number') return super.indexOf(val & 255, byteOffset)
+    const needle = val instanceof Uint8Array ? val : MobileBuffer.from(String(val), encoding)
+    if (needle.length === 0) return Math.min(byteOffset, this.length)
+    if (needle.length > this.length - byteOffset) return -1
+    const last = needle.length - 1
+    for (let i = super.indexOf(needle[0], byteOffset); i >= 0 && i + last < this.length; i = super.indexOf(needle[0], i + 1)) {
+      if (this[i + last] !== needle[last]) continue
+      let j = 1
+      while (j < last && this[i + j] === needle[j]) j++
+      if (j >= last) return i
+    }
+    return -1
+  }
+  includes(val, byteOffset = 0, encoding = 'utf8') { return this.indexOf(val, byteOffset, encoding) !== -1 }
+  _dv(off) {
+    if (!Number.isInteger(off) || off < 0) throw new RangeError('Invalid buffer offset')
+    return new DataView(this.buffer, this.byteOffset, this.byteLength)
+  }
+  readUInt8(off = 0) { return this._dv(off).getUint8(off) }
+  readInt8(off = 0) { return this._dv(off).getInt8(off) }
+  readUInt16BE(off = 0) { return this._dv(off).getUint16(off, false) }
+  readUInt16LE(off = 0) { return this._dv(off).getUint16(off, true) }
+  readInt16BE(off = 0) { return this._dv(off).getInt16(off, false) }
+  readInt16LE(off = 0) { return this._dv(off).getInt16(off, true) }
+  readUInt32BE(off = 0) { return this._dv(off).getUint32(off, false) }
+  readUInt32LE(off = 0) { return this._dv(off).getUint32(off, true) }
+  readInt32BE(off = 0) { return this._dv(off).getInt32(off, false) }
+  readInt32LE(off = 0) { return this._dv(off).getInt32(off, true) }
+  readFloatBE(off = 0) { return this._dv(off).getFloat32(off, false) }
+  readFloatLE(off = 0) { return this._dv(off).getFloat32(off, true) }
+  readDoubleBE(off = 0) { return this._dv(off).getFloat64(off, false) }
+  readDoubleLE(off = 0) { return this._dv(off).getFloat64(off, true) }
+  readBigUInt64BE(off = 0) { return this._dv(off).getBigUint64(off, false) }
+  readBigUInt64LE(off = 0) { return this._dv(off).getBigUint64(off, true) }
+  readBigInt64BE(off = 0) { return this._dv(off).getBigInt64(off, false) }
+  readBigInt64LE(off = 0) { return this._dv(off).getBigInt64(off, true) }
+  writeUInt8(val, off = 0) { this._dv(off).setUint8(off, mobileInteger(val, 8, false)); return off + 1 }
+  writeInt8(val, off = 0) { this._dv(off).setInt8(off, mobileInteger(val, 8, true)); return off + 1 }
+  writeUInt16BE(val, off = 0) { this._dv(off).setUint16(off, mobileInteger(val, 16, false), false); return off + 2 }
+  writeUInt16LE(val, off = 0) { this._dv(off).setUint16(off, mobileInteger(val, 16, false), true); return off + 2 }
+  writeInt16BE(val, off = 0) { this._dv(off).setInt16(off, mobileInteger(val, 16, true), false); return off + 2 }
+  writeInt16LE(val, off = 0) { this._dv(off).setInt16(off, mobileInteger(val, 16, true), true); return off + 2 }
+  writeUInt32BE(val, off = 0) { this._dv(off).setUint32(off, mobileInteger(val, 32, false), false); return off + 4 }
+  writeUInt32LE(val, off = 0) { this._dv(off).setUint32(off, mobileInteger(val, 32, false), true); return off + 4 }
+  writeInt32BE(val, off = 0) { this._dv(off).setInt32(off, mobileInteger(val, 32, true), false); return off + 4 }
+  writeInt32LE(val, off = 0) { this._dv(off).setInt32(off, mobileInteger(val, 32, true), true); return off + 4 }
+  writeFloatBE(val, off = 0) { this._dv(off).setFloat32(off, val, false); return off + 4 }
+  writeFloatLE(val, off = 0) { this._dv(off).setFloat32(off, val, true); return off + 4 }
+  writeDoubleBE(val, off = 0) { this._dv(off).setFloat64(off, val, false); return off + 8 }
+  writeDoubleLE(val, off = 0) { this._dv(off).setFloat64(off, val, true); return off + 8 }
+  writeBigUInt64BE(val, off = 0) { this._dv(off).setBigUint64(off, mobileInteger(val, 64, false), false); return off + 8 }
+  writeBigUInt64LE(val, off = 0) { this._dv(off).setBigUint64(off, mobileInteger(val, 64, false), true); return off + 8 }
+  writeBigInt64BE(val, off = 0) { this._dv(off).setBigInt64(off, mobileInteger(val, 64, true), false); return off + 8 }
+  writeBigInt64LE(val, off = 0) { this._dv(off).setBigInt64(off, mobileInteger(val, 64, true), true); return off + 8 }
+  readUint8(off = 0) { return this.readUInt8(off) }
+  readUint16BE(off = 0) { return this.readUInt16BE(off) }
+  readUint16LE(off = 0) { return this.readUInt16LE(off) }
+  readUint32BE(off = 0) { return this.readUInt32BE(off) }
+  readUint32LE(off = 0) { return this.readUInt32LE(off) }
+  writeUint8(v, off = 0) { return this.writeUInt8(v, off) }
+  writeUint16BE(v, off = 0) { return this.writeUInt16BE(v, off) }
+  writeUint16LE(v, off = 0) { return this.writeUInt16LE(v, off) }
+  writeUint32BE(v, off = 0) { return this.writeUInt32BE(v, off) }
+  writeUint32LE(v, off = 0) { return this.writeUInt32LE(v, off) }
 }
 const Buffer = MobileBuffer
 globalThis.Buffer = Buffer
 const mobileCryptoKeyIDs = new Set()
+const mobileToBytes = (value, encoding) => {
+  if (value instanceof Uint8Array) return value
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  if (!Array.isArray(value) && typeof value !== 'string') throw new TypeError('Expected a string or byte array')
+  return Buffer.from(value, encoding || 'utf8')
+}
+const mobileCryptoHex = (value, limit = 1 << 20) => {
+  if (!(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) throw new TypeError('Expected a BufferSource')
+  if (value.byteLength > limit) throw new RangeError('Crypto input too large')
+  return mobileHex(value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+}
+const mobileCheckTag = (ivBytes, size) => {
+  if (!Number.isInteger(size) || size < 12 || size > 16 || ivBytes < 1 || ivBytes > 256 || ivBytes !== 12 && size !== 16) throw new RangeError('Invalid GCM parameters')
+}
+const mobileWebCrypto = (() => {
+  const io = mobileIO
+  const stringify = JSON.stringify
+  const fromHex = Uint8Array.fromHex
+  const keys = new WeakMap()
+  const lookup = keys.get.bind(keys)
+  const store = keys.set.bind(keys)
+  const algName = alg => String(typeof alg === 'string' ? alg : alg?.name || '').toUpperCase()
+  const hashName = a => {
+    const hash = algName(a).replace('-', '').toLowerCase()
+    if (!['sha1','sha256','sha384','sha512'].includes(hash)) throw new Error('Unsupported WebCrypto hash')
+    return hash
+  }
+  const requireKey = (key, name, usage) => {
+    const secret = lookup(key)
+    if (!secret || secret.name !== name || !secret.usages[usage]) throw new Error('Invalid key or usage')
+    return secret
+  }
+  const mac = (algorithm, key, data, usage) => {
+    if (algName(algorithm) !== 'HMAC') throw new Error('Expected HMAC')
+    const secret = requireKey(key, 'HMAC', usage)
+    if (algorithm.hash !== undefined && hashName(algorithm.hash) !== secret.hash) throw new Error('Invalid HMAC hash')
+    return io('hmac', secret.hash, secret.hex, mobileCryptoHex(data))
+  }
+  const cipher = (action, alg, key, data) => {
+    const name = algName(alg)
+    const secret = requireKey(key, name, action)
+    const ivHex = mobileCryptoHex(alg.iv, 256)
+    const gcm = name === 'AES-GCM'
+    const algID = 'aes-' + secret.hex.length * 4 + (gcm ? '-gcm' : '-cbc')
+    const input = {__proto__:null, action, alg:algID, keyHex:secret.hex, ivHex, dataHex:''}
+    if (gcm) {
+      const tagLen = alg.tagLength === undefined ? 16 : alg.tagLength / 8
+      mobileCheckTag(ivHex.length / 2, tagLen)
+      input.tagLen = tagLen
+      input.aadHex = alg.additionalData === undefined ? '' : mobileCryptoHex(alg.additionalData)
+      if (action === 'decrypt') {
+        const hex = mobileCryptoHex(data, (1 << 20) + tagLen)
+        if (hex.length < tagLen * 2) throw new Error('Ciphertext too short')
+        input.dataHex = hex.slice(0, -2 * tagLen)
+        input.tagHex = hex.slice(-2 * tagLen)
+      } else input.dataHex = mobileCryptoHex(data)
+    } else {
+      if (ivHex.length !== 32) throw new Error('Invalid CBC IV')
+      input.dataHex = mobileCryptoHex(data)
+      input.autoPad = true
+    }
+    const res = JSON.parse(io('cipher', stringify(input)))
+    return fromHex(res.dataHex + (gcm && action === 'encrypt' ? res.tagHex : '')).buffer
+  }
+  const subtle = Object.freeze({
+    async digest(algorithm, data) {
+      return fromHex(io('hash', hashName(algorithm), 'hex:' + mobileCryptoHex(data))).buffer
+    },
+    async importKey(format, keyData, algorithm, extractable, keyUsages) {
+      const name = algName(algorithm)
+      const allowed = name === 'HMAC' ? ['sign','verify'] : name === 'PBKDF2' ? ['deriveBits'] : name === 'AES-GCM' || name === 'AES-CBC' ? ['encrypt','decrypt'] : []
+      const usages = Array.from(keyUsages || [])
+      if (format !== 'raw' || !usages.length || usages.some(u => !allowed.includes(u))) throw new Error('Invalid key format, algorithm or usages')
+      if (name === 'PBKDF2' && extractable) throw new Error('PBKDF2 keys cannot be exported')
+      const hex = mobileCryptoHex(keyData, name === 'PBKDF2' ? 65536 : 1 << 20)
+      const length = hex.length * 4
+      const alg = {name}
+      let hash
+      if (name === 'HMAC') {
+        hash = hashName(algorithm.hash)
+        if (!length || algorithm.length !== undefined && algorithm.length !== length) throw new Error('Invalid HMAC key length')
+        alg.hash = Object.freeze({name:hash.toUpperCase().replace('SHA','SHA-')})
+        alg.length = length
+      } else if (name !== 'PBKDF2') {
+        if (![128,192,256].includes(length)) throw new Error('Invalid AES key length')
+        alg.length = length
+      }
+      const key = Object.freeze({type:'secret', extractable:!!extractable, algorithm:Object.freeze(alg), usages:Object.freeze(usages)})
+      const permissions = Object.create(null)
+      for (const usage of usages) permissions[usage] = true
+      store(key, {hex, name, hash, extractable:!!extractable, usages:permissions})
+      return key
+    },
+    async exportKey(format, key) {
+      const secret = lookup(key)
+      if (format !== 'raw' || !secret?.extractable) throw new Error('Key is not exportable')
+      return fromHex(secret.hex).buffer
+    },
+    async sign(algorithm, key, data) { return fromHex(mac(algorithm, key, data, 'sign')).buffer },
+    async verify(algorithm, key, signature, data) {
+      const expected = mac(algorithm, key, data, 'verify')
+      const actual = mobileCryptoHex(signature)
+      return expected.length === actual.length && Boolean(io('timingSafeEqual', expected, actual))
+    },
+    async encrypt(algorithm, key, data) { return cipher('encrypt', algorithm, key, data) },
+    async decrypt(algorithm, key, data) { return cipher('decrypt', algorithm, key, data) },
+    async deriveBits(algorithm, baseKey, length) {
+      if (algName(algorithm) !== 'PBKDF2' || !Number.isInteger(length) || length <= 0 || length % 8 || !Number.isInteger(algorithm.iterations)) throw new Error('Invalid PBKDF2 parameters')
+      const secret = requireKey(baseKey, 'PBKDF2', 'deriveBits')
+      return fromHex(io('pbkdf2', secret.hex, mobileCryptoHex(algorithm.salt, 65536), String(algorithm.iterations), hashName(algorithm.hash), String(length / 8))).buffer
+    }
+  })
+  const getRandomValues = arr => {
+    if (!ArrayBuffer.isView(arr) || arr instanceof Float32Array || arr instanceof Float64Array || arr instanceof DataView) throw new TypeError('Expected an integer TypedArray')
+    if (arr.byteLength > 65536) throw new RangeError('Random value quota exceeded')
+    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)
+    let off = 0
+    while (off < bytes.length) {
+      const chunk = Math.min(4096, bytes.length - off)
+      bytes.set(Buffer.from(mobileIO('randomHex', String(chunk)), 'hex'), off)
+      off += chunk
+    }
+    return arr
+  }
+  return Object.freeze({subtle, getRandomValues, randomUUID: () => mobileIO('uuid')})
+})()
+const mobileCryptoParts = () => {
+  const parts = []
+  let remaining = 1 << 20, done = false
+  return {
+    add(data, enc) {
+      if (done) throw new Error('Already finalized')
+      const hex = mobileCryptoHex(mobileToBytes(data, enc), remaining)
+      remaining -= hex.length / 2
+      if (hex) parts.push(hex)
+    },
+    finish() {
+      if (done) throw new Error('Already finalized')
+      done = true
+      const hex = parts.join('')
+      parts.length = 0
+      return hex
+    }
+  }
+}
+const mobileCipherStream = (action, algorithm, key, iv, options = {}) => {
+  const keyHex = mobileCryptoHex(mobileToBytes(key), 32)
+  const ivHex = iv == null ? '' : mobileCryptoHex(mobileToBytes(iv), 256)
+  const alg = String(algorithm).toLowerCase()
+  if (!crypto.getCiphers().includes(alg) || alg.split('-')[1] !== String(keyHex.length * 4)) throw new Error('Invalid cipher or key length')
+  const gcm = alg.endsWith('-gcm')
+  const parts = mobileCryptoParts()
+  let aadHex = '', tagHex = '', outTag = null, autoPad = true, finalized = false
+  const tagLen = options?.authTagLength ?? 16
+  if (gcm) mobileCheckTag(ivHex.length / 2, tagLen)
+  else if (ivHex.length !== 32) throw new Error('Invalid IV length')
+  return {
+    setAAD(buf) {
+      if (finalized || !gcm) throw new Error('Invalid cipher state')
+      aadHex = mobileCryptoHex(mobileToBytes(buf))
+      return this
+    },
+    setAuthTag(buf, enc) {
+      if (finalized || !gcm || action !== 'decrypt' || tagHex) throw new Error('Invalid cipher state')
+      const hex = mobileCryptoHex(mobileToBytes(buf, enc), 16)
+      if (hex.length !== 2 * tagLen) throw new Error('Invalid GCM tag length')
+      tagHex = hex
+      return this
+    },
+    getAuthTag() {
+      if (!finalized || !outTag) throw new Error('Attempting to get auth tag in unsupported state')
+      return outTag
+    },
+    setAutoPadding(v = true) { autoPad = !!v; return this },
+    update(data, inputEncoding, outputEncoding) {
+      if (finalized) throw new Error('Cipher already finalized')
+      parts.add(data, inputEncoding)
+      return outputEncoding ? '' : Buffer.alloc(0)
+    },
+    final(outputEncoding) {
+      if (finalized) throw new Error('Cipher already finalized')
+      finalized = true
+      const dataHex = parts.finish()
+      const res = JSON.parse(mobileIO('cipher', JSON.stringify({
+        action, alg, keyHex, ivHex, dataHex, aadHex, tagHex, tagLen, autoPad
+      })))
+      if (res.tagHex) outTag = Buffer.from(res.tagHex, 'hex')
+      const out = Buffer.from(res.dataHex || '', 'hex')
+      return outputEncoding ? out.toString(outputEncoding) : out
+    }
+  }
+}
 const crypto = Object.freeze({
   constants:Object.freeze({RSA_PKCS1_OAEP_PADDING:4,RSA_NO_PADDING:3}),
+  webcrypto: mobileWebCrypto,
+  subtle: mobileWebCrypto.subtle,
+  getRandomValues: mobileWebCrypto.getRandomValues,
   randomUUID: () => mobileIO('uuid'),
   randomBytes(size, callback) {
-    const result = Buffer.from(mobileIO('randomHex', String(Number(size))), 'hex')
-    if (typeof callback === 'function') { callback(null, result); return }
+    if (!Number.isSafeInteger(size) || size < 0 || size > 1 << 20) throw new RangeError('Invalid randomBytes size')
+    const result = Buffer.alloc(size)
+    for (let off = 0; off < size; off += 4096) {
+      const chunk = Math.min(4096, size - off)
+      result.set(Uint8Array.fromHex(mobileIO('randomHex', String(chunk))), off)
+    }
+    if (typeof callback === 'function') { Promise.resolve().then(() => callback(null, result)); return }
     return result
   },
+  randomInt(min, max, callback) {
+    if (typeof max === 'function') { callback = max; max = min; min = 0 }
+    else if (max === undefined) { max = min; min = 0 }
+    const range = max - min
+    const space = 2 ** 48
+    if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || range <= 0 || range >= space) throw new RangeError('Invalid range')
+    const limit = space - space % range
+    let sample
+    do { sample = parseInt(mobileIO('randomHex', '6'), 16) } while (sample >= limit)
+    const val = min + sample % range
+    if (typeof callback === 'function') { Promise.resolve().then(() => callback(null, val)); return }
+    return val
+  },
+  timingSafeEqual(a, b) {
+    const ba = mobileToBytes(a), bb = mobileToBytes(b)
+    if (ba.length !== bb.length) throw new RangeError('Input buffers must have the same byte length')
+    if (ba.length === 0) return true
+    return Boolean(mobileIO('timingSafeEqual', mobileCryptoHex(ba), mobileCryptoHex(bb)))
+  },
   createHash(algorithm) {
-    const parts = []
+    const parts = mobileCryptoParts()
     return {
-      update(value, encoding) { parts.push(Buffer.isBuffer(value) ? value : Buffer.from(value, encoding)); return this },
+      update(value, encoding) { parts.add(value, encoding); return this },
       digest(encoding) {
-        const hex = parts.map(mobileHex).join('')
+        const hex = parts.finish()
         const result = Buffer.from(mobileIO('hash', String(algorithm), 'hex:' + hex), 'hex')
         return encoding ? result.toString(encoding) : result
       }
     }
   },
+  createHmac(algorithm, key) {
+    const keyHex = mobileCryptoHex(mobileToBytes(key))
+    const parts = mobileCryptoParts()
+    return {
+      update(value, encoding) { parts.add(value, encoding); return this },
+      digest(encoding) {
+        const hex = parts.finish()
+        const result = Buffer.from(mobileIO('hmac', String(algorithm), keyHex, hex), 'hex')
+        return encoding ? result.toString(encoding) : result
+      }
+    }
+  },
+  createCipheriv(algorithm, key, iv, options) { return mobileCipherStream('encrypt', algorithm, key, iv, options) },
+  createDecipheriv(algorithm, key, iv, options) { return mobileCipherStream('decrypt', algorithm, key, iv, options) },
+  pbkdf2Sync(password, salt, iterations, keylen, digest = 'sha1') {
+    return Buffer.from(mobileIO('pbkdf2', mobileCryptoHex(mobileToBytes(password), 65536), mobileCryptoHex(mobileToBytes(salt), 65536), String(Number(iterations)), String(digest), String(Number(keylen))), 'hex')
+  },
+  pbkdf2(password, salt, iterations, keylen, digest, callback) {
+    if (typeof digest === 'function') { callback = digest; digest = 'sha1' }
+    Promise.resolve().then(() => crypto.pbkdf2Sync(password, salt, iterations, keylen, digest)).then(res => callback(null, res), err => callback(err))
+  },
+  scryptSync(password, salt, keylen, options = {}) {
+    const opts = {N: options.N ?? options.cost ?? 16384, r: options.r ?? options.blockSize ?? 8, p: options.p ?? options.parallelization ?? 1, maxmem: options.maxmem ?? (32 << 20)}
+    return Buffer.from(mobileIO('scrypt', mobileCryptoHex(mobileToBytes(password), 65536), mobileCryptoHex(mobileToBytes(salt), 65536), String(Number(keylen)), JSON.stringify(opts)), 'hex')
+  },
+  scrypt(password, salt, keylen, options, callback) {
+    if (typeof options === 'function') { callback = options; options = {} }
+    Promise.resolve().then(() => crypto.scryptSync(password, salt, keylen, options)).then(res => callback(null, res), err => callback(err))
+  },
+  getHashes() { return ['md5', 'sha1', 'sha256', 'sha384', 'sha512'] },
+  getCiphers() { return ['aes-128-gcm','aes-192-gcm','aes-256-gcm','aes-128-cbc','aes-192-cbc','aes-256-cbc','aes-128-ctr','aes-192-ctr','aes-256-ctr'] },
   generateKeyPairSync(algorithm, options = {}) {
     if (algorithm !== 'rsa' || Number(options.modulusLength || 2048) !== 2048) throw new Error('iOS supports RSA-2048 plugin sign-in keys')
     const pair = JSON.parse(mobileIO('rsaGenerate','2048'))
@@ -338,6 +802,7 @@ const crypto = Object.freeze({
     return Buffer.from(mobileIO('rsaDecrypt',String(key),padding,String(options.oaepHash || 'sha1'),mobileHex(input)),'hex')
   }
 })
+if (!globalThis.crypto) globalThis.crypto = mobileWebCrypto
 const mobileHttpServers = new Map()
 const http = Object.freeze({
   STATUS_CODES:Object.freeze({100:'Continue',101:'Switching Protocols',200:'OK',201:'Created',202:'Accepted',204:'No Content',206:'Partial Content',301:'Moved Permanently',302:'Found',303:'See Other',304:'Not Modified',307:'Temporary Redirect',308:'Permanent Redirect',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',408:'Request Timeout',409:'Conflict',410:'Gone',413:'Payload Too Large',415:'Unsupported Media Type',418:"I'm a Teapot",422:'Unprocessable Entity',429:'Too Many Requests',500:'Internal Server Error',501:'Not Implemented',502:'Bad Gateway',503:'Service Unavailable',504:'Gateway Timeout'}),
@@ -577,6 +1042,30 @@ const mobilePath = Object.freeze({
     const name = mobilePath.basename(value), pos = name.lastIndexOf('.')
     return pos > 0 ? name.slice(pos) : ''
   },
+  relative(from, to) {
+    const f = mobilePath.resolve(from).split('/').filter(Boolean)
+    const t = mobilePath.resolve(to).split('/').filter(Boolean)
+    let i = 0
+    while (i < f.length && i < t.length && f[i] === t[i]) i++
+    const up = new Array(f.length - i).fill('..')
+    return up.concat(t.slice(i)).join('/')
+  },
+  parse(value) {
+    if (typeof value !== 'string') throw new TypeError('path must be a string')
+    const root = value.startsWith('/') ? '/' : ''
+    const base = mobilePath.basename(value)
+    const ext = mobilePath.extname(base)
+    const name = ext ? base.slice(0, -ext.length) : base
+    const dir = value ? (value === '/' ? '/' : mobilePath.dirname(value)) : ''
+    return {root, dir: value.includes('/') ? dir : '', base, ext, name}
+  },
+  format(obj = {}) {
+    const dir = obj.dir || obj.root || ''
+    const base = obj.base || ((obj.name || '') + (obj.ext || ''))
+    if (!dir) return base
+    return dir === obj.root ? dir + base : dir.replace(/\/+$/, '') + '/' + base
+  },
+  toNamespacedPath: value => value,
   get posix() { return mobilePath }
 })
 const mobileFileURL = value => {
@@ -584,54 +1073,160 @@ const mobileFileURL = value => {
   if (!url || url.protocol !== 'file:' || url.host || url.search || url.hash || /%2f|%5c/i.test(url.pathname)) throw new TypeError('Invalid plugin URL')
   return decodeURIComponent(url.pathname)
 }
-const mobileSystem = Object.freeze({homedir:()=>'/data',tmpdir:()=>'/tmp',platform:()=> 'ios',arch:()=> 'arm64',EOL:'\n'})
+const mobileSystem = Object.freeze({
+  homedir:()=>'/data', tmpdir:()=>'/tmp', platform:()=> 'ios', arch:()=> 'arm64', EOL:'\n',
+  hostname:()=>'localhost', type:()=>'Darwin', release:()=>'24.0.0', version:()=>'Darwin Kernel Version 24.0.0',
+  machine:()=>'arm64', endianness:()=>'LE', cpus:()=>[], totalmem:()=>0, freemem:()=>0, uptime:()=>0,
+  networkInterfaces:()=>({}), userInfo:()=>({uid:501,gid:501,username:'mobile',homedir:'/data',shell:null}),
+  constants:Object.freeze({signals:Object.freeze({SIGINT:2,SIGTERM:15,SIGKILL:9}), errno:Object.freeze({ENOENT:2,EACCES:13,EEXIST:17,ENOTDIR:20,EISDIR:21,EINVAL:22,EROFS:30})})
+})
 const mobileURLModule = Object.freeze({URL,URLSearchParams,fileURLToPath:mobileFileURL,pathToFileURL:value=>new URL('file://'+mobilePath.resolve(value).split('/').map(encodeURIComponent).join('/'))})
 const mobilePathError = code => Object.assign(new Error('Plugin filesystem: '+code),{code})
+const mobileFSCheck = raw => {
+  if (typeof raw === 'string' && raw.startsWith('!FS:')) throw mobilePathError(raw.slice(4))
+  return raw
+}
 const mobileFSPath = value => {
   const input = typeof value === 'string' ? value : mobileFileURL(value)
   if (!input || /[\\\0:]/.test(input) || input.split('/').includes('..')) throw mobilePathError('EACCES')
   const path = mobilePath.resolve(input)
-  if (['/','/data','/package','/tmp'].includes(path)) return {path,dir:true}
-  if (path.startsWith('/package/')) return {path,resource:path.slice(9)}
-  if (!/^\/data\/[^./][^/]*$/.test(path)) throw mobilePathError('EACCES')
-  return {path,key:path.slice(6)}
+  if (path === '/data') return {path, dir:true, dataRel:'.'}
+  if (path === '/package') return {path, dir:true, resource:'.'}
+  if (path === '/' || path === '/tmp') return {path, dir:true}
+  if (path.startsWith('/package/')) return {path, resource:path.slice(9)}
+  if (path.startsWith('/data/')) {
+    const rel = path.slice(6)
+    const parts = rel.split('/')
+    if (parts.length > 8 || parts.some(p => !p || p === '.' || p === '..' || p.length > 128 || Buffer.byteLength(p) > 128)) throw mobilePathError('EACCES')
+    return {path, key:rel, dataRel:rel}
+  }
+  throw mobilePathError('EACCES')
 }
 const mobileFSStat = value => {
   const f = mobileFSPath(value)
-  if (f.dir) return {isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false,size:0}
+  if (f.dir) return {isFile:()=>false,isDirectory:()=>true,isSymbolicLink:()=>false,size:0,mtimeMs:0,mtime:new Date(0)}
   if (f.resource) {
     const info = JSON.parse(mobileIO('packageStat', f.resource))
-    return {isFile:()=>info.file,isDirectory:()=>info.directory,isSymbolicLink:()=>false,size:info.size}
+    return {isFile:()=>info.file,isDirectory:()=>info.directory,isSymbolicLink:()=>false,size:info.size,mtimeMs:0,mtime:new Date(0)}
   }
-  if (!mobileIO('exists',f.key)) throw mobilePathError('ENOENT')
-  return {isFile:()=>true,isDirectory:()=>false,isSymbolicLink:()=>false,size:Buffer.byteLength(mobileIO('read',f.key))}
+  const info = JSON.parse(mobileFSCheck(mobileIO('dataStat', f.dataRel)))
+  return {isFile:()=>!!info.file,isDirectory:()=>!!info.directory,isSymbolicLink:()=>false,size:Number(info.size||0),mtimeMs:Number(info.mtimeMs||0),mtime:new Date(Number(info.mtimeMs||0))}
 }
+const mobileFSDirents = (list, withFileTypes) => withFileTypes
+  ? list.map(e => ({name:e.name, isFile:()=>!!e.file, isDirectory:()=>!!e.dir, isSymbolicLink:()=>false}))
+  : list.map(e => e.name)
 const mobileFSEncoding = opts => String(typeof opts === 'string' ? opts : opts?.encoding || '').toLowerCase().replace('-','')
+const mobileFSConstants = Object.freeze({F_OK:0, R_OK:4, W_OK:2, X_OK:1})
 const mobileFS = Object.freeze({
+  constants: mobileFSConstants,
   existsSync(value) { try { mobileFSStat(value); return true } catch { return false } },
-  statSync(value,opts) { try { return mobileFSStat(value) } catch (e) { if (opts?.throwIfNoEntry === false) return undefined; throw e } },
+  accessSync(value, mode = 0) {
+    const f = mobileFSPath(value)
+    mobileFSStat(value)
+    if ((mode & 2) && !f.dataRel) throw mobilePathError('EROFS')
+  },
+  statSync(value,opts) { try { return mobileFSStat(value) } catch (e) { if (opts?.throwIfNoEntry === false && e.code === 'ENOENT') return undefined; throw e } },
+  lstatSync(value,opts) { return mobileFS.statSync(value,opts) },
   realpathSync(value) { mobileFSStat(value); return mobileFSPath(value).path },
   readFileSync(value,opts) {
     const f = mobileFSPath(value), enc = mobileFSEncoding(opts)
     if (f.dir) throw mobilePathError('EISDIR')
-    if (enc && !['utf8','hex','base64','base64url'].includes(enc)) throw mobilePathError('EINVAL')
-    if (enc === 'utf8') return f.resource ? mobileIO('packageText',f.resource) : mobileIO('read',f.key)
-    const buf = f.resource ? Buffer.from(mobileIO('packageRead',f.resource),'hex') : Buffer.from(mobileIO('read',f.key))
+    if (enc && !['utf8','hex','base64','base64url','latin1','binary','ascii','utf16le','ucs2'].includes(enc)) throw mobilePathError('EINVAL')
+    if (f.resource) {
+      if (enc === 'utf8') return mobileIO('packageText',f.resource)
+      const buf = Buffer.from(mobileIO('packageRead',f.resource),'hex')
+      return enc ? buf.toString(enc) : buf
+    }
+    const buf = Buffer.from(mobileFSCheck(mobileIO('dataReadHex', f.dataRel)), 'hex')
     return enc ? buf.toString(enc) : buf
   },
-  writeFileSync(value,text,opts) {
+  writeFileSync(value,data,opts) {
     const f = mobileFSPath(value), enc = mobileFSEncoding(opts)
-    if (!f.key) throw mobilePathError('EROFS')
-    if (typeof text !== 'string' || enc && enc !== 'utf8' || opts?.flag && opts.flag !== 'w') throw mobilePathError('EINVAL')
-    mobileIO('write',f.key,text)
+    if (!f.dataRel || f.dataRel === '.') throw mobilePathError('EROFS')
+    if (enc && !Buffer.isEncoding(enc)) throw mobilePathError('EINVAL')
+    const flag = opts?.flag || 'w'
+    if (flag !== 'w' && flag !== 'a' && flag !== 'wx') throw mobilePathError('EINVAL')
+    let bytes
+    if (typeof data === 'string') bytes = Buffer.from(data, enc || 'utf8')
+    else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data)
+    else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    else throw mobilePathError('EINVAL')
+    if (bytes.length > 1 << 20) throw mobilePathError('EFBIG')
+    const hex = mobileHex(bytes)
+    if (flag === 'wx') mobileFSCheck(mobileIO('dataWriteHex', f.dataRel, hex, 'wx'))
+    else mobileFSCheck(mobileIO(flag === 'a' ? 'dataAppendHex' : 'dataWriteHex', f.dataRel, hex))
+  },
+  appendFileSync(value,data,opts) {
+    const options = typeof opts === 'string' ? {encoding: opts, flag: 'a'} : {...(opts || {}), flag: 'a'}
+    mobileFS.writeFileSync(value, data, options)
+  },
+  mkdirSync(value,opts) {
+    const f = mobileFSPath(value)
+    if (!f.dataRel) throw mobilePathError('EROFS')
+    const recursive = typeof opts === 'object' && !!opts?.recursive
+    mobileFSCheck(mobileIO('dataMkdir', f.dataRel, recursive ? '1' : '0'))
+    return recursive ? f.path : undefined
+  },
+  readdirSync(value,opts) {
+    const f = mobileFSPath(value)
+    const withFileTypes = typeof opts === 'object' && !!opts?.withFileTypes
+    if (f.resource !== undefined) {
+      const list = JSON.parse(mobileFSCheck(mobileIO('packageReaddir', f.resource)))
+      return mobileFSDirents(list, withFileTypes)
+    }
+    if (f.dataRel !== undefined) {
+      const list = JSON.parse(mobileFSCheck(mobileIO('dataReaddir', f.dataRel)))
+      return mobileFSDirents(list, withFileTypes)
+    }
+    if (f.path === '/') return mobileFSDirents([{name:'data',dir:true},{name:'package',dir:true},{name:'tmp',dir:true}], withFileTypes)
+    if (f.path === '/tmp') return []
+    throw mobilePathError('EACCES')
+  },
+  unlinkSync(value) {
+    const f = mobileFSPath(value)
+    if (!f.dataRel || f.dataRel === '.') throw mobilePathError('EROFS')
+    mobileFSCheck(mobileIO('dataUnlink', f.dataRel))
+  },
+  rmSync(value,opts) {
+    const f = mobileFSPath(value)
+    if (!f.dataRel || f.dataRel === '.') throw mobilePathError('EROFS')
+    mobileFSCheck(mobileIO('dataRm', f.dataRel, opts?.recursive ? '1' : '0', opts?.force ? '1' : '0'))
+  },
+  rmdirSync(value,opts) {
+    const f = mobileFSPath(value)
+    if (!f.dataRel || f.dataRel === '.') throw mobilePathError('EROFS')
+    const st = mobileFSStat(value)
+    if (!st.isDirectory()) throw mobilePathError('ENOTDIR')
+    if (!opts?.recursive && mobileFS.readdirSync(value).length > 0) throw mobilePathError('ENOTEMPTY')
+    mobileFSCheck(mobileIO('dataRm', f.dataRel, opts?.recursive ? '1' : '0', '0'))
+  },
+  renameSync(oldPath,newPath) {
+    const f1 = mobileFSPath(oldPath), f2 = mobileFSPath(newPath)
+    if (!f1.dataRel || f1.dataRel === '.' || !f2.dataRel || f2.dataRel === '.') throw mobilePathError('EROFS')
+    mobileFSCheck(mobileIO('dataRename', f1.dataRel, f2.dataRel))
+  },
+  copyFileSync(src,dest) {
+    const buf = mobileFS.readFileSync(src)
+    mobileFS.writeFileSync(dest, buf)
   },
   get promises() { return mobileFSPromises }
 })
 const mobileFSPromises = Object.freeze({
+  constants: mobileFSConstants,
+  access:async (...args)=>mobileFS.accessSync(...args),
   readFile:async (...args)=>mobileFS.readFileSync(...args),
   writeFile:async (...args)=>mobileFS.writeFileSync(...args),
+  appendFile:async (...args)=>mobileFS.appendFileSync(...args),
   stat:async (...args)=>mobileFS.statSync(...args),
-  realpath:async (...args)=>mobileFS.realpathSync(...args)
+  lstat:async (...args)=>mobileFS.lstatSync(...args),
+  realpath:async (...args)=>mobileFS.realpathSync(...args),
+  mkdir:async (...args)=>mobileFS.mkdirSync(...args),
+  readdir:async (...args)=>mobileFS.readdirSync(...args),
+  unlink:async (...args)=>mobileFS.unlinkSync(...args),
+  rm:async (...args)=>mobileFS.rmSync(...args),
+  rmdir:async (...args)=>mobileFS.rmdirSync(...args),
+  rename:async (...args)=>mobileFS.renameSync(...args),
+  copyFile:async (...args)=>mobileFS.copyFileSync(...args)
 })
 const process = Object.freeze({platform:'ios',arch:'arm64',cwd:()=>workerArgs?'/package':'/data',env:Object.freeze({}),execPath:'node',argv:workerArgs?JSON.parse(workerArgs):['node'],...(workerArgs?{stdout:workerStream('stdout'),stderr:workerStream('stderr')}:{})})
 const mobileZlib = (() => {
@@ -752,7 +1347,104 @@ const mobileZlib = (() => {
   return Object.freeze(api)
 })()
 
-const mobileNet = (() => {
+class MobileStringDecoder {
+  constructor(encoding = 'utf8') {
+    if (!Buffer.isEncoding(encoding)) throw new TypeError('Unsupported encoding')
+    this.encoding = mobileNormEnc(encoding)
+    if (this.encoding === 'utf8') this.decoder = new TextDecoder('utf-8', {ignoreBOM:true})
+    this.pending = null
+  }
+  write(value) {
+    if (typeof value === 'string') return value
+    if (!ArrayBuffer.isView(value)) throw new TypeError('Expected bytes')
+    if (this.decoder) return this.decoder.decode(value, {stream:true})
+    const view = new MobileBuffer(value.buffer, value.byteOffset, value.byteLength)
+    const data = this.pending ? Buffer.concat([this.pending, view]) : view
+    let cut = data.length
+    if (this.encoding === 'utf16le') {
+      cut -= cut % 2
+      if (cut && (data[cut - 1] & 0xfc) === 0xd8) cut -= 2
+    } else if (this.encoding === 'base64' || this.encoding === 'base64url') cut -= cut % 3
+    this.pending = cut < data.length ? Buffer.from(data.subarray(cut)) : null
+    return data.toString(this.encoding, 0, cut)
+  }
+  end(value) {
+    const text = value === undefined ? '' : this.write(value)
+    if (this.decoder) return text + this.decoder.decode()
+    const rest = this.pending
+    this.pending = null
+    return rest ? text + rest.toString(this.encoding) : text
+  }
+}
+
+const [mobileTimers, resetMobileTimers] = (() => {
+  const pending = new Map(), listeners = new Set()
+  const {setTimeout, clearTimeout, setInterval, setImmediate, clearImmediate} = globalThis
+  const schedule = (start, stop) => (...args) => {
+    const handle = start(...args)
+    pending.set(handle, stop)
+    return handle
+  }
+  const cancel = stop => handle => {
+    stop(handle)
+    if (pending.get(handle) === stop) pending.delete(handle)
+  }
+  const clear = cancel(clearTimeout)
+  const timers = {
+    setTimeout:schedule(setTimeout, clearTimeout), clearTimeout:clear,
+    setInterval:schedule(setInterval, clearTimeout), clearInterval:clear,
+    setImmediate:schedule(setImmediate, clearImmediate), clearImmediate:cancel(clearImmediate)
+  }
+  Object.assign(globalThis, timers)
+  function wait(ms = 1, value, {signal} = {}, immediate = false) {
+    return new Promise((resolve, reject) => {
+      let handle, active = true
+      const detach = () => {
+        active = false
+        if (listeners.delete(detach)) signal.removeEventListener('abort', abort)
+      }
+      const abort = () => {
+        if (!active) return
+        if (handle != null) (immediate ? timers.clearImmediate : clear)(handle)
+        detach()
+        reject(Object.assign(new Error('The operation was aborted'), {name:'AbortError', code:'ABORT_ERR', cause:signal.reason}))
+      }
+      const finish = () => {
+        pending.delete(handle)
+        detach()
+        resolve(value)
+      }
+      try {
+        if (signal) {
+          if (signal.aborted) return abort()
+          if (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function') throw new TypeError('Invalid AbortSignal')
+          listeners.add(detach)
+          signal.addEventListener('abort', abort, {once:true})
+          if (!active || signal.aborted) return abort()
+        }
+        handle = immediate ? timers.setImmediate(finish) : timers.setTimeout(finish, ms)
+      } catch (error) {
+        detach()
+        reject(error)
+      }
+    })
+  }
+  const promises = Object.freeze({
+    setTimeout:(ms,value,opts) => wait(ms,value,opts),
+    setImmediate:(value,opts) => wait(1,value,opts,true),
+    scheduler:Object.freeze({wait:(ms,opts) => wait(ms,undefined,opts), yield:() => wait(1)})
+  })
+  const reset = () => {
+    for (const detach of Array.from(listeners)) {
+      try { detach() } catch {}
+    }
+    pending.forEach((stop, handle) => stop(handle))
+    pending.clear()
+  }
+  return [Object.freeze({...timers, promises}), reset]
+})()
+const mobileTimersPromises = mobileTimers.promises
+const [mobileNet, resetMobileSockets] = (() => {
   const isIPv4 = value => {
     if (typeof value !== 'string' || value.length > 15) return false
     const octets = value.split('.')
@@ -776,13 +1468,239 @@ const mobileNet = (() => {
     const groups = sides.flatMap(side => side ? side.split(':') : [])
     return (sides.length === 2 ? groups.length < 8 : groups.length === 8) && groups.every(s => /^[0-9a-fA-F]{1,4}$/.test(s))
   }
-  function unsupported() {
-    throw Object.assign(new Error('iOS 不支持原始套接字'), {code:'ENOTSUP'})
+  const available = !workerArgs && mobileIO('socketAvailable')
+  const servers = new Map(), pairs = new Set(), state = Symbol('socket')
+  const later = fn => Promise.resolve().then(fn)
+  const failure = code => Object.assign(new Error('iOS plugin loopback socket: ' + code), {code})
+  function unsupported() { throw failure('ENOTSUP') }
+  function io(op, ...args) {
+    const value = mobileIO(op, ...args)
+    if (value.startsWith('!')) throw failure(value.slice(1))
+    return value
   }
-  return Object.freeze({
+  function options(value, keys) {
+    if (!available || !value || typeof value !== 'object' || Array.isArray(value) ||
+        Reflect.ownKeys(value).some(key => !keys.includes(key))) unsupported()
+  }
+  function address(args, listen) {
+    const callback = typeof args[args.length - 1] === 'function' ? args.pop() : undefined
+    let port, host
+    if (args.length === 1) {
+      options(args[0], ['port','host'])
+      if (!Object.prototype.hasOwnProperty.call(args[0],'port') || !Object.prototype.hasOwnProperty.call(args[0],'host')) unsupported()
+      port = args[0].port
+      host = args[0].host
+    } else if (args.length === 2) [port, host] = args
+    else unsupported()
+    if (!Number.isInteger(port) || port < (listen ? 0 : 1) || port > 65535 ||
+        (host !== '127.0.0.1' && host !== 'localhost')) unsupported()
+    return {host,port,callback}
+  }
+  function finishServer(server) {
+    if (server.closing && !server.connections) {
+      later(() => {
+        if (!server.closing) return
+        server.closing = false
+        server.emit('close')
+      })
+    }
+  }
+  class Server extends mobileEvents {
+    constructor(config = {}, handler) {
+      super()
+      if (typeof config === 'function' && handler === undefined) { handler = config; config = {} }
+      options(config, [])
+      this.port = this.connections = 0
+      this.closing = false
+      if (handler !== undefined) this.on('connection', handler)
+    }
+    get listening() { return servers.get(this.port) === this }
+    address() { return this.listening ? {address:'127.0.0.1',family:'IPv4',port:this.port} : null }
+    listen(...args) {
+      if (this.listening || this.closing) throw failure('ERR_SERVER_ALREADY_LISTEN')
+      const {host,port,callback} = address(args, true)
+      this.port = Number(io('socketListen',host,String(port)))
+      servers.set(this.port,this)
+      later(() => {
+        if (!this.listening) return
+        this.emit('listening')
+        if (callback) callback.call(this)
+      })
+      return this
+    }
+    close(callback) {
+      if (!this.listening) throw failure('ERR_SERVER_NOT_RUNNING')
+      if (callback !== undefined) this.once('close', callback)
+      io('socketClose','127.0.0.1',String(this.port))
+      servers.delete(this.port)
+      this.closing = true
+      finishServer(this)
+      return this
+    }
+  }
+  function release(pair, notify = true, origin, error) {
+    if (!pairs.delete(pair)) return
+    pair.server.connections--
+    for (const socket of pair.ends) {
+      socket[state] = null
+      socket.connecting = false
+      socket.destroyed = true
+      socket.closing = notify
+    }
+    if (!notify) {
+      pair.server.closing = false
+      return
+    }
+    io('socketDestroy',pair.id)
+    later(() => {
+      for (const socket of pair.ends) {
+        socket.closing = false
+        if (socket === origin && error) socket.emit('error',error)
+        socket.emit('close',!!error)
+      }
+      finishServer(pair.server)
+    })
+  }
+  function reset() {
+    for (const pair of pairs) release(pair, false)
+    servers.clear()
+  }
+  function pump(socket) {
+    const link = socket[state]
+    if (!link || link.pending || !link.input.length) return
+    link.pending = true
+    later(() => {
+      link.pending = false
+      if (socket[state] !== link) return
+      const bytes = link.input[0]
+      if (bytes && !socket.listenerCount('data')) return
+      link.input.shift()
+      if (bytes) {
+        socket.bytesRead += bytes.length
+        const data = socket.decoder ? socket.decoder.write(bytes) : bytes
+        if (data.length) socket.emit('data', data)
+        pump(socket)
+      } else {
+        link.eof = true
+        const tail = socket.decoder?.end()
+        if (tail) socket.emit('data',tail)
+        socket.emit('end')
+        if (socket[state] !== link) return
+        if (!link.ended) socket.end()
+        if (link.other[state]?.eof) release(link.pair)
+      }
+    })
+  }
+  function writeLink(socket) {
+    const link = socket[state]
+    if (!link) throw failure('ENOTCONN')
+    if (link.ended) throw failure('ERR_STREAM_WRITE_AFTER_END')
+    return link
+  }
+  function transfer(socket, link, bytes) {
+    const end = bytes === null
+    let raw
+    try {
+      raw = io(end ? 'socketEnd' : 'socketWrite',link.pair.id,link.side,end ? '' : mobileHex(bytes))
+    } catch (error) {
+      if (error.code === 'ECONNRESET') release(link.pair)
+      throw error
+    }
+    if (end) link.ended = true
+    else socket.bytesWritten += bytes.length
+    if (end || raw.length) {
+      link.other[state].input.push(end ? null : Buffer.from(raw,'hex'))
+      pump(link.other)
+    }
+  }
+  class Socket extends mobileEvents {
+    constructor(config = {}) {
+      super()
+      options(config, [])
+      this[state] = null
+      this.destroyed = this.connecting = this.closing = false
+      this.bytesRead = this.bytesWritten = 0
+    }
+    get writable() { return !!this[state] && !this[state].ended }
+    get readable() { return !!this[state] && !this[state].eof }
+    connect(...args) {
+      if (this[state] || this.closing) throw failure('EISCONN')
+      const {host,port,callback} = address(args, false)
+      const server = servers.get(port)
+      if (!server) throw failure('ECONNREFUSED')
+      const peer = new Socket()
+      const pair = {id:io('socketConnect',host,String(port)),server,ends:[this,peer]}
+      pairs.add(pair)
+      server.connections++
+      for (const [i,socket] of pair.ends.entries()) {
+        socket[state] = {pair,side:String(i),other:pair.ends[1-i],input:[],ended:false,eof:false}
+        socket.destroyed = false
+        if (socket.decoder) socket.decoder = new MobileStringDecoder(socket.decoder.encoding)
+        socket.bytesRead = socket.bytesWritten = 0
+        socket.remoteAddress = socket.localAddress = '127.0.0.1'
+        socket.remoteFamily = socket.localFamily = 'IPv4'
+      }
+      this.remotePort = peer.localPort = port
+      this.connecting = true
+      later(() => {
+        if (!pairs.has(pair)) return
+        this.connecting = false
+        server.emit('connection',peer)
+        if (!pairs.has(pair)) return
+        this.emit('connect')
+        if (callback && pairs.has(pair)) callback.call(this)
+      })
+      return this
+    }
+    on(key,fn) { super.on(key,fn); if (key === 'data') pump(this); return this }
+    addListener(key,fn) { return this.on(key,fn) }
+    once(key,fn) { super.once(key,fn); if (key === 'data') pump(this); return this }
+    setEncoding(value) {
+      if (value !== 'utf8' && value !== 'utf-8' && value !== 'hex') unsupported()
+      this.decoder = new MobileStringDecoder(value)
+      return this
+    }
+    write(data,encoding,callback) {
+      const link = writeLink(this)
+      if (typeof encoding === 'function') { callback = encoding; encoding = undefined }
+      if (callback !== undefined && typeof callback !== 'function') unsupported()
+      if (encoding !== undefined && encoding !== 'utf8' && encoding !== 'utf-8') unsupported()
+      if (typeof data !== 'string' && !(data instanceof Uint8Array)) unsupported()
+      if (data.length > 16384) throw failure('ENOBUFS')
+      const bytes = typeof data === 'string' ? Buffer.from(data) : data
+      if (bytes.length > 16384) throw failure('ENOBUFS')
+      transfer(this,link,bytes)
+      if (callback) later(() => callback())
+      return true
+    }
+    end(data,encoding,callback) {
+      const link = writeLink(this)
+      if (typeof data === 'function') { callback = data; data = undefined }
+      if (typeof encoding === 'function') { callback = encoding; encoding = undefined }
+      if (callback !== undefined && typeof callback !== 'function') unsupported()
+      if (data !== undefined && data !== null) this.write(data,encoding)
+      transfer(this,link,null)
+      later(() => { this.emit('finish'); if (callback) callback.call(this) })
+      return this
+    }
+    destroy(error) {
+      if (this[state]) release(this[state].pair,true,this,error)
+      else if (!this.destroyed) {
+        this.destroyed = this.closing = true
+        later(() => {
+          this.closing = false
+          if (error) this.emit('error',error)
+          this.emit('close',!!error)
+        })
+      }
+      return this
+    }
+  }
+  function connect(...args) { return new Socket().connect(...args) }
+  return [Object.freeze({
     isIP: value => isIPv4(value) ? 4 : isIPv6(value) ? 6 : 0, isIPv4, isIPv6,
-    connect:unsupported, createConnection:unsupported, createServer:unsupported, Socket:unsupported, Server:unsupported
-  })
+    connect, createConnection:connect, createServer:(...args) => new Server(...args), Socket, Server
+  }),reset]
 })()
 
 const mobileQuerystring = (() => {
@@ -1085,12 +2003,32 @@ const mobileStrictAssert = (() => {
   }))
 })()
 
+const mobileAssert = (() => {
+  const {AssertionError, ok, fail, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, throws, rejects, match} = mobileStrictAssert
+  const looseEqual = (a, b, msg) => { if (a != b) throw new AssertionError({actual:a, expected:b, operator:'==', message:msg}) }
+  const notLooseEqual = (a, b, msg) => { if (a == b) throw new AssertionError({actual:a, expected:b, operator:'!=', message:msg}) }
+  const doesNotThrow = (fn, msg) => { try { fn() } catch (e) { throw new AssertionError({actual:e, expected:undefined, operator:'doesNotThrow', message:msg || 'Got unwanted exception'}) } }
+  const doesNotReject = async (val, msg) => { const p = typeof val === 'function' ? val() : val; try { await p } catch (e) { throw new AssertionError({actual:e, expected:undefined, operator:'doesNotReject', message:msg || 'Got unwanted rejection'}) } }
+  const ifError = val => { if (val !== null && val !== undefined) throw val }
+  const assertFn = (val, msg) => ok(val, msg)
+  return Object.freeze(Object.assign(assertFn, {
+    ok, strict: mobileStrictAssert, AssertionError, fail,
+    equal: looseEqual, notEqual: notLooseEqual,
+    strictEqual, notStrictEqual,
+    deepEqual: deepStrictEqual, notDeepEqual: notDeepStrictEqual,
+    deepStrictEqual, notDeepStrictEqual,
+    throws, rejects, doesNotThrow, doesNotReject, match, ifError
+  }))
+})()
+
 const require = (() => {
   const builtins = Object.assign(Object.create(null), {
     crypto, http, fs:mobileFS, 'fs/promises':mobileFSPromises, os:mobileSystem,
-    path:mobilePath, 'path/posix':mobilePath, url:mobileURLModule, buffer:Object.freeze({Buffer}),
+    path:mobilePath, 'path/posix':mobilePath, url:mobileURLModule,
+    buffer:Object.freeze({Buffer, SlowBuffer:function SlowBuffer(size) { return Buffer.alloc(size) }, constants:Object.freeze({MAX_LENGTH:mobileBufferLimit, MAX_STRING_LENGTH:536870888})}),
     zlib:mobileZlib, module:{}, net:mobileNet, util:mobileUtil, 'util/types':mobileUtil.types,
-    events:mobileEvents, querystring:mobileQuerystring, 'assert/strict':mobileStrictAssert
+    process, timers:mobileTimers, 'timers/promises':mobileTimersPromises, string_decoder:Object.freeze({StringDecoder:MobileStringDecoder}),
+    events:mobileEvents, querystring:mobileQuerystring, assert:mobileAssert, 'assert/strict':mobileStrictAssert
   })
   if (!workerArgs) builtins.child_process = mobileChildProcess
   const lookup = name => typeof name === 'string' ? builtins[name.startsWith('node:') ? name.slice(5) : name] : undefined
@@ -1107,7 +2045,8 @@ const require = (() => {
   const createRequire = source => {
     if (typeof source !== 'string' && !(source instanceof URL)) throw new TypeError('Invalid plugin module URL')
     const file = typeof source === 'string' && source.startsWith('file:') ? mobileFileURL(source) : source
-    if (!mobileFSPath(file).resource) throw new TypeError('Invalid plugin module path')
+    const target = mobileFSPath(file)
+    if (!target.resource || target.dir) throw new TypeError('Invalid plugin module path')
     return load
   }
   builtins.module = Object.freeze({
@@ -1552,6 +2491,17 @@ async function providerSetOptions(payload = {}) {
 }
 
 export async function mobile(op, payload = {}) {
+  resetMobileTimers()
+  resetMobileSockets()
+  try {
+    return await mobileInvoke(op, payload)
+  } finally {
+    resetMobileTimers()
+    resetMobileSockets()
+  }
+}
+
+async function mobileInvoke(op, payload) {
   if (!op.startsWith('provider')) return mobileDispatch(op,payload)
   providerScope = payload
   mobileFetchProxy = String(payload?.proxy || '')

@@ -2,9 +2,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 mkdir -p build/full/tests
-for script in plugins/library/client.js plugins.js app.js start.js; do
+for script in plugins/library/client.js plugins.js pluginpages.js app.js start.js; do
   node --check --input-type=module < "build/core/source/internal/gui/assets/$script"
 done
+node ci/full/catalog.mjs
 bun_version=1.4.2
 if ! command -v bun >/dev/null 2>&1 || [[ "$(bun --version)" != "$bun_version" ]]; then
   bun_os=linux
@@ -48,6 +49,10 @@ test_failure=0
   cd build/core/source
   go test -json -count=1 -timeout 3m -tags nogui -run '^TestIOSWebsiteUsageRoster$' ./internal/provider
 ) | tee -a build/full/tests/plugins.jsonl || test_failure=1
+(
+  cd build/core/source
+  go test -json -count=1 -timeout 3m -tags nogui -run '^TestIOSProxy' ./internal/netproxy ./internal/gateway
+) | tee -a build/full/tests/plugins.jsonl || test_failure=1
 [[ "$test_failure" == 0 ]] || exit 1
 python3 - <<'PY'
 import json
@@ -60,12 +65,19 @@ passed: list[str] = sorted(name for name, action in results.items() if action ==
 failed: list[str] = sorted(name for name, action in results.items() if action == 'fail')
 skipped: list[str] = sorted(name for name, action in results.items() if action == 'skip')
 required: set[str] = {
+  'TestIOSProxyNoDiscovery','TestIOSProxyExplicit','TestIOSProxyDispatchFailure','TestIOSProxySocketIsolation',
+  'TestIOSProxyAccountReuse','TestIOSProxyHandshakeChange','TestIOSProxyHealthRevision','TestIOSProxyProbeLimit','TestIOSProxyLatencyExpiry',
+  'TestIOSNPMNodeDataProtocol','TestIOSNPMNodeDataBounds','TestIOSNPMNodeDataIsolation',
+  'TestIOSNPMNodeDataPackage','TestIOSNPMNodeDataUnsafeEntries','TestIOSNPMNodeDataConcurrentAppend',
+  'TestIOSNPMNodeCryptoVectors','TestIOSNPMNodeCryptoLimits','TestIOSNPMNodeTimerLifetime',
   'TestIOSNPMNodeBuiltins',
   'TestIOSNPMNodeRuntime',
   'TestIOSNPMNodeWorker',
   'TestIOSPluginBundleNodeBuiltins',
   'TestMobileProviderAuthFailureAndScope',
   'TestIOSWebsiteUsageRoster',
+  'TestIOSNPMCatalogFailureIsolation','TestIOSNPMCatalogInvalidActivation',
+  'TestIOSNPMNodeSocket','TestIOSNPMNodeSocketBoundaries','TestIOSNPMNodeSocketIsolation',
   'TestIOSNPMCatalogMovedContainer','TestIOSNPMCatalogAtomicRead',
   'TestIOSNPMDownloadInterrupted','TestIOSNPMDownloadCancellation','TestIOSNPMDownloadQueueCancellation',
   'TestIOSNPMOptionalDependencyCancellation','TestIOSNPMArchiveTrailer','TestIOSNPMCachedDependencyLimits',

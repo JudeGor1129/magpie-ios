@@ -4,6 +4,8 @@ on:
     branches: [port/upstream-ios-20261212]
     paths:
       - 'CoreBridge/**'
+      - 'UPSTREAM_SHA'
+      - 'ci/full/catalog.mjs'
       - 'ci/full/test-plugins.sh'
       - '.github/workflows/mobile-plugins.yml'
   workflow_dispatch:
@@ -32,7 +34,10 @@ jobs:
       - run: bash ci/full/test-plugins.sh
       - name: Race detector for catalog updates and package transfers
         working-directory: build/core/source
-        run: go test -race -count=5 -timeout=5m -tags nogui ./internal/plugin -run '^TestIOSNPM(Catalog|Download|OptionalDependency|ArchiveTrailer|CachedDependency)' -v
+        run: go test -race -count=5 -timeout=5m -tags nogui ./internal/plugin -run '^TestIOSNPM(NodeData|NodeSocket|Catalog|Download|OptionalDependency|ArchiveTrailer|CachedDependency)' -v
+      - name: Check concurrent proxy selection and reuse
+        working-directory: build/core/source
+        run: go test -race -count=3 -timeout=3m -tags nogui -run '^TestIOSProxy' ./internal/netproxy ./internal/gateway
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: success()
         with:
