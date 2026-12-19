@@ -6,6 +6,39 @@ import XCTest
 
 final class NativeAppearanceTests: XCTestCase {
   @MainActor
+  func testProviderHeaderMovesWithRows() async throws {
+    let web: WKWebView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 780))
+    let page: String = """
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>body{margin:0}main{height:620px;overflow:auto}#pvHead{position:sticky;top:0}.row{height:86px}</style>
+    <body class="web window"><main id="view-providers" class="view"><div id="pvHead" class="pv-head"><button id="addProvider">添加供应商</button><input class="pv-q"></div>
+    \(String(repeating: "<div class='row provider'>供应商</div>", count: 48))</main></body>
+    """
+    web.loadHTMLString(page, baseURL: nil)
+    for _ in 0..<240 {
+      if !web.isLoading, (try? await web.evaluateJavaScript("document.querySelectorAll('.row').length")) as? Int == 48 { break }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    _ = try await web.evaluateJavaScript(NativePageControls.shellScript)
+    let check: String = """
+    (() => {
+      const view = document.querySelector('main'), add = document.querySelector('#addProvider'), first = document.querySelector('.row')
+      const y = el => el.getBoundingClientRect().top
+      const buttonY = y(add), rowY = y(first)
+      if (add.getBoundingClientRect().bottom > rowY) return false
+      for (const offset of [52, 420, 0]) {
+        view.scrollTop = offset
+        const delta = rowY - y(first)
+        if (Math.abs(delta - offset) > 1 || Math.abs(buttonY - y(add) - delta) > 2) return false
+      }
+      return true
+    })()
+    """
+    let matched: Any? = try await web.evaluateJavaScript(check)
+    XCTAssertEqual(matched as? Bool, true)
+  }
+
+  @MainActor
   func testPluginPageCatalogValidatesNativeTargetsAndShellInsets() {
     let controls: NativePageControls = NativePageControls()
     controls.updatePluginPages(#"[{"key":"plugin-fingerprint","title":"Fingerprint"},{"key":"plugin-fingerprint","title":"Duplicate"},{"key":"../settings","title":"Invalid"},{"key":"providers","title":"Reserved"},{"key":"plugin-qoder","title":"Qoder"}]"#)

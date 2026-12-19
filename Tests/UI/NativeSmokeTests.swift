@@ -228,28 +228,23 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(add.wait(for: \.isHittable, toEqual: true, timeout: 15))
     XCTAssertLessThanOrEqual(add.frame.maxY, first.frame.minY)
     XCTAssertLessThanOrEqual(add.frame.maxY, tab.frame.minY)
-    let rowY: CGFloat = first.frame.midY
-    let buttonY: CGFloat = add.frame.midY
-    let start = web.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.7))
-    let end = web.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.3))
-    start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -52)), withVelocity: .slow, thenHoldForDuration: 0.3)
-    let displacement: CGFloat = first.frame.midY - rowY
-    XCTAssertGreaterThan(abs(displacement), 20)
-    XCTAssertEqual(add.frame.midY - buttonY, displacement, accuracy: 2)
+    let origin: XCUICoordinate = app.coordinate(withNormalizedOffset: .zero)
+    let visible: CGRect = web.frame.intersection(app.frame)
+    let start: XCUICoordinate = origin.withOffset(CGVector(dx: visible.midX, dy: visible.minY + visible.height * 0.68))
+    let end: XCUICoordinate = origin.withOffset(CGVector(dx: visible.midX, dy: visible.minY + visible.height * 0.28))
     func advance() {
-      start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+      start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.35)
     }
-    for _ in 0..<3 {
-      advance()
-      if !first.exists || !first.isHittable { break }
-    }
+    advance()
+    if first.exists && first.isHittable { web.swipeUp(velocity: .slow) }
     XCTAssertFalse(first.exists && first.isHittable)
     XCTAssertFalse(last.exists && last.isHittable)
     XCTAssertFalse(add.exists && add.isHittable, "添加供应商不应悬浮在列表中间")
     capture(app, "Magpie-Providers-Mid-List")
     for _ in 0..<22 {
       if last.exists && last.isHittable && last.frame.maxY <= tab.frame.minY { break }
-      advance()
+      if last.exists && last.isHittable { advance() }
+      else { web.swipeUp() }
     }
     XCTAssertTrue(last.isHittable)
     XCTAssertLessThanOrEqual(last.frame.maxY, tab.frame.minY)
@@ -682,8 +677,21 @@ final class NativeSmokeTests: XCTestCase {
       XCTAssertTrue(item.waitForExistence(timeout: 10), "缺少资源库分区：\(section)")
     }
     capture(app, "Magpie-Mobile-Library-15-Sections")
-    web.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "环境变量")).firstMatch.tap()
-    XCTAssertTrue(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "仅可复制或导出变量名")).firstMatch.waitForExistence(timeout: 15))
+    let environment: XCUIElement = web.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "环境变量")).firstMatch
+    let notice: XCUIElement = web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "仅可复制或导出变量名")).firstMatch
+    XCTAssertTrue(environment.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    for attempt: Int in 0..<3 {
+      if notice.exists || !environment.exists { break }
+      if attempt == 0 {
+        environment.tap()
+      } else {
+        let box: CGRect = environment.frame.intersection(app.frame)
+        XCTAssertFalse(box.isEmpty)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: box.midX, dy: box.midY)).tap()
+      }
+      if environment.waitForNonExistence(timeout: 3) { break }
+    }
+    XCTAssertTrue(notice.waitForExistence(timeout: 15))
     capture(app, "Magpie-Mobile-Library-Environment")
   }
 }
