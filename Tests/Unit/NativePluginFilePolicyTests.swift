@@ -2,6 +2,63 @@ import Foundation
 import XCTest
 @testable import Magpie
 
+final class NativePluginNavigationTests: XCTestCase {
+  @MainActor
+  func testRemotePickerSurvivesLocalDocumentUpdatesAndTabChanges() throws {
+    let page: NativePageSession = NativePageSession(plugins: true)
+    let url: URL = try XCTUnwrap(URL(string: "http://127.0.0.1:8899/?view=plugins"))
+    page.begin(url, message: "")
+    page.setVisible(true)
+    page.preparePluginImport()
+    XCTAssertTrue(page.shouldShowImportedPlugin)
+    page.selectPluginMode(.remote)
+    page.pageDidFinish()
+    let document: UUID = try XCTUnwrap(page.documentID)
+    XCTAssertFalse(page.shouldShowImportedPlugin)
+    page.setVisible(false)
+    page.setVisible(true)
+    page.preparePluginImport()
+    XCTAssertFalse(page.shouldShowImportedPlugin)
+    XCTAssertEqual(page.pluginDestination, .remoteList)
+    XCTAssertFalse(page.showsWeb)
+    page.selectPluginMode(.local)
+    XCTAssertTrue(page.showsWeb)
+    XCTAssertEqual(page.documentID, document)
+    page.preparePluginImport()
+    page.setVisible(false)
+    XCTAssertFalse(page.shouldShowImportedPlugin)
+  }
+
+  @MainActor
+  func testRemoteChooserIsIndependentOfRetainedInstanceAndDeletion() throws {
+    let page: NativePageSession = NativePageSession(plugins: true)
+    let first: UUID = UUID()
+    let second: UUID = UUID()
+    let url: URL = try XCTUnwrap(URL(string: "https://example.invalid/"))
+    page.setVisible(true)
+    page.openRemoteView(url, store: first, requestedView: "plugins")
+    XCTAssertEqual(page.pluginDestination, .remotePage)
+    XCTAssertTrue(page.showsWeb)
+    page.selectPluginMode(.remote)
+    page.setVisible(false)
+    page.setVisible(true)
+    XCTAssertEqual(page.pageDataStoreIdentifier, first)
+    XCTAssertEqual(page.pluginDestination, .remoteList)
+    XCTAssertFalse(page.showsWeb)
+    page.openRemoteView(url, store: second, requestedView: "plugins")
+    page.setVisible(false)
+    page.setVisible(true)
+    XCTAssertEqual(page.pageDataStoreIdentifier, second)
+    XCTAssertEqual(page.pluginDestination, .remotePage)
+    page.closeRemoteView(message: "已移除")
+    XCTAssertNil(page.pageDataStoreIdentifier)
+    XCTAssertNil(page.pageURL)
+    XCTAssertEqual(page.pluginDestination, .remoteList)
+    XCTAssertEqual(page.pluginDestination.mode, .remote)
+    XCTAssertFalse(page.showsWeb)
+  }
+}
+
 final class NativePluginFilePolicyTests: XCTestCase {
   func testAcceptsOnlySupportedMiddlewareSuffixes() throws {
     for fileName in ["guard.middleware.js", "guard.middleware.mjs", "guard.gateway.js", "guard.gateway.mjs", "guard.MIDDLEWARE.JS"] {

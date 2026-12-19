@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class NativeSmokeTests: XCTestCase {
@@ -262,7 +263,7 @@ final class NativeSmokeTests: XCTestCase {
     capture(app, "Magpie-Providers-Add-Sheet")
   }
 
-  func testProvidersViewportFullscreenAndTabRecovery() {
+  func testProvidersViewportFullscreenAndTabRecovery() throws {
     let app = launchProviders("light")
     let web = app.webViews.firstMatch
     let tabs = app.tabBars.firstMatch
@@ -272,7 +273,11 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(addProvider.wait(for: \.isHittable, toEqual: true, timeout: 20))
     XCTAssertTrue(tabs.waitForExistence(timeout: 10))
     XCTAssertLessThanOrEqual(addProvider.frame.maxY, tabs.buttons["Magpie"].frame.minY)
-    XCTAssertGreaterThanOrEqual(web.frame.maxY, tabs.buttons["Magpie"].frame.midY)
+    if #available(iOS 26.0, *) {
+      XCTAssertGreaterThanOrEqual(web.frame.maxY, tabs.buttons["Magpie"].frame.midY)
+    } else {
+      XCTAssertLessThanOrEqual(web.frame.maxY, tabs.frame.minY + 1)
+    }
     let originalHeight = web.frame.height
     capture(app, "Magpie-Providers-Tab-Spacing")
     let menu: XCUIElement = app.buttons["magpie.web.instanceMenu"].firstMatch
@@ -296,6 +301,7 @@ final class NativeSmokeTests: XCTestCase {
       assertRootTabs(in: app, selected: "Magpie")
       assertPage("供应商", in: app)
       XCTAssertEqual(web.frame.height, originalHeight, accuracy: 2)
+      try assertLegacyBar(app, "ExitFullscreen")
     }
     capture(app, "Magpie-Providers-Tabs-Restored")
   }
@@ -319,6 +325,14 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertLessThan(installed.frame.minY - mode.frame.maxY, 64)
     XCTAssertTrue(app.buttons["magpie.plugins.importLocal"].firstMatch.isHittable)
     capture(app, "Magpie-Plugins-Dark-Installed")
+    mode.buttons["远程实例"].tap()
+    XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
+    XCTAssertTrue(mode.buttons["远程实例"].isSelected)
+    XCTAssertTrue(app.buttons["magpie.plugins.importLocal"].firstMatch.waitForNonExistence(timeout: 10))
+    capture(app, "Magpie-Plugin-Remote-Empty-Dark")
+    mode.buttons["本机"].tap()
+    XCTAssertTrue(installed.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    assertLocalPlugins(in: app)
     web.switches["内置"].firstMatch.tap()
     let search = web.searchFields.matching(NSPredicate(format: "label BEGINSWITH %@", "搜索插件")).firstMatch
     XCTAssertTrue(search.waitForNonExistence(timeout: 10))
@@ -506,7 +520,95 @@ final class NativeSmokeTests: XCTestCase {
     assertPage("供应商", in: app)
   }
 
-  func testDarkStartAndLocalUsage() {
+  private func assertLegacyBar(_ app: XCUIApplication, _ stage: String, dark: Bool = false) throws {
+    if #available(iOS 26.0, *) { return }
+    let tabs: XCUIElement = app.tabBars.firstMatch
+    XCTAssertTrue(tabs.waitForExistence(timeout: 8))
+    let image: UIImage = tabs.screenshot().image
+    let cg: CGImage = try XCTUnwrap(image.cgImage)
+    let space: CGColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+    let width: Int = 320
+    let height: Int = max(1, Int(image.size.height.rounded()))
+    let ctx: CGContext = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 4 * width, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+    let pixels: UnsafeMutablePointer<UInt8> = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+    let expected: [Int] = dark ? [26, 26, 30] : [244, 244, 246]
+    var matched: Int = 0
+    var total: Int = 0
+    for y: Int in 6..<max(7, min(height - 3, 34)) where y < height {
+      for x: Int in 0..<width where abs(x % 80 - 40) >= 28 {
+        let offset: Int = (y * width + x) * 4
+        if (0..<3).allSatisfy({ abs(Int(pixels[offset + $0]) - expected[$0]) <= 6 }) { matched += 1 }
+        total += 1
+      }
+    }
+    withExtendedLifetime(ctx) {
+      let ratio: Double = Double(matched) / Double(max(1, total))
+      if ratio < 0.97 { capture(app, "Magpie-Legacy-Bar-" + stage) }
+      XCTAssertGreaterThanOrEqual(ratio, 0.97, stage)
+    }
+  }
+
+  func testLegacyWebContentStopsAtTabBar() throws {
+    let app: XCUIApplication = launchProviders("light")
+    let tabs: XCUIElement = app.tabBars.firstMatch
+    let web: XCUIElement = app.webViews.firstMatch
+    XCTAssertTrue(tabs.waitForExistence(timeout: 10))
+    XCTAssertTrue(web.waitForExistence(timeout: 25))
+    _ = try loadedDocument("供应商", in: app)
+    try assertLegacyBar(app, "Launch")
+    if #available(iOS 26.0, *) {
+      XCTAssertGreaterThanOrEqual(web.frame.maxY, tabs.buttons["Magpie"].frame.midY)
+      return
+    }
+    for round: Int in 1...3 {
+      for label: String in ["插件", "Magpie"] {
+        tabs.buttons[label].tap()
+        _ = try loadedDocument(label == "插件" ? "插件" : "供应商", in: app)
+        XCTAssertLessThanOrEqual(web.frame.maxY, tabs.frame.minY + 1)
+        try assertLegacyBar(app, "Enter-\(label)-\(round)")
+        web.swipeUp()
+        XCTAssertLessThanOrEqual(web.frame.maxY, tabs.frame.minY + 1)
+        XCTAssertTrue(tabs.buttons[label].isHittable)
+        try assertLegacyBar(app, "Scroll-\(label)-\(round)")
+        if round == 1 { capture(app, "Magpie-Web-Tab-Edge-" + label) }
+        web.swipeDown()
+        try assertLegacyBar(app, "Edge-\(label)-\(round)")
+      }
+    }
+    tabs.buttons["设置"].tap()
+    XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
+    app.swipeUp()
+    try assertLegacyBar(app, "Settings")
+    tabs.buttons["Magpie"].tap()
+    _ = try loadedDocument("供应商", in: app)
+    try assertLegacyBar(app, "Return")
+  }
+
+  func testSettingsDestinationsAreAccessibleOffline() {
+    let app: XCUIApplication = launchProviders("dark")
+    app.tabBars.buttons["设置"].tap()
+    for (key, title) in [("about", "关于 Magpie"), ("updates", "版本更新"), ("backup", "GitHub 备份")] {
+      let link: XCUIElement = app.descendants(matching: .any)["magpie.settings." + key].firstMatch
+      for _ in 0..<5 where !link.isHittable { app.swipeUp() }
+      XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 6))
+      link.tap()
+      let bar: XCUIElement = app.navigationBars[title].firstMatch
+      XCTAssertTrue(bar.waitForExistence(timeout: 8))
+      if key == "about" {
+        XCTAssertTrue(app.descendants(matching: .any)["magpie.about.project"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["magpie.about.upstream"].firstMatch.exists)
+      }
+      if key == "updates" {
+        XCTAssertFalse(app.buttons["magpie.updates.check"].firstMatch.isEnabled)
+      }
+      capture(app, "Magpie-Settings-" + key)
+      bar.buttons.firstMatch.tap()
+      XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 8))
+    }
+  }
+
+  func testDarkStartAndLocalUsage() throws {
     let app: XCUIApplication = XCUIApplication()
     app.launchEnvironment["MAGPIE_UI_TEST"] = "1"
     app.launchEnvironment["MAGPIE_UI_APPEARANCE"] = "dark"
@@ -516,6 +618,7 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(reload.waitForExistence(timeout: 20))
     XCTAssertTrue(reload.wait(for: \.isEnabled, toEqual: true, timeout: 90))
     XCTAssertTrue(app.descendants(matching: .any)["magpie.web.preparing"].firstMatch.waitForNonExistence(timeout: 10))
+    try assertLegacyBar(app, "DarkHome", dark: true)
     let home: XCTAttachment = XCTAttachment(screenshot: app.screenshot())
     home.name = "Magpie-Dark-Home"
     home.lifetime = .keepAlways
@@ -593,6 +696,7 @@ final class NativeSmokeTests: XCTestCase {
     closeHelp.tap()
     XCTAssertTrue(help.wait(for: \.isHittable, toEqual: true, timeout: 10))
     XCTAssertTrue(app.webViews.switches["发现"].firstMatch.waitForExistence(timeout: 25))
+    let pluginDocument: UUID = try loadedDocument("插件", in: app)
     capture(app, "Magpie-Local-Plugins")
     pluginMode.buttons["远程实例"].tap()
     XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
@@ -608,9 +712,17 @@ final class NativeSmokeTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
     XCTAssertTrue(pluginMode.buttons["远程实例"].isSelected)
     XCTAssertFalse(localPluginImport.exists)
+    XCTAssertTrue(app.buttons["magpie.web.instanceMenu"].firstMatch.waitForNonExistence(timeout: 10))
+    app.tabBars.buttons["连接"].tap()
+    XCTAssertTrue(app.navigationBars["连接"].waitForExistence(timeout: 10))
+    app.tabBars.buttons["插件"].tap()
+    XCTAssertTrue(app.staticTexts["没有已保存的远程实例"].waitForExistence(timeout: 10))
+    XCTAssertTrue(pluginMode.buttons["远程实例"].isSelected)
+    XCTAssertFalse(pluginMode.buttons["本机"].isSelected)
     pluginMode.buttons["本机"].tap()
     XCTAssertTrue(localPluginImport.waitForExistence(timeout: 10))
     assertLocalPlugins(in: app)
+    XCTAssertEqual(try loadedDocument("插件", in: app), pluginDocument)
     app.tabBars.buttons["Magpie"].tap()
     assertPage("供应商", in: app)
     app.tabBars.buttons["连接"].tap()

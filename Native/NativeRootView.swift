@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NativeRootView: View {
+  @StateObject private var updates: NativeUpdateCenter = NativeUpdateCenter()
   @StateObject private var model = NativeHostModel()
   @Environment(\.scenePhase) private var scenePhase
   @State private var selectedTab = 0
@@ -19,11 +20,9 @@ struct NativeRootView: View {
         model.pluginScreenIsVisible = tab == 3
         model.home.setVisible(tab == 0)
         model.plugins.setVisible(tab == 3)
-        if tab == 3, model.plugins.pageURL == nil, model.localState == .running {
-          model.plugins.openLocalView("plugins")
-        }
       }
       .magpieOnChange(of: model.pluginImportRevision) { _, _ in
+        guard model.plugins.shouldShowImportedPlugin else { return }
         model.plugins.openLocalView("plugins")
         selectedTab = 3
       }
@@ -35,6 +34,15 @@ struct NativeRootView: View {
       .modifier(NativeRootPresentationStateModifier(model: model, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, showingNotice: $showingNotice, shareItem: $shareItem))
       .modifier(NativeRootSheetsModifier(model: model, selectedTab: $selectedTab, showingImport: $showingImport, showingRemoteLink: $showingRemoteLink, shareItem: $shareItem, browserDestination: $browserDestination))
       .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice, browserDestination: $browserDestination))
+      .magpieOnChange(of: scenePhase, initial: true) { _, phase in
+        if phase == .active {
+          updates.checkIfNeeded()
+          SnapshotCenter.shared.foreground()
+        }
+      }
+      .nativeUpdatePrompt(updates, blocked: showingImport || showingRemoteLink || showingNotice ||
+        shareItem != nil || browserDestination != nil || model.incomingSheetActive ||
+        model.pendingIncomingPlugin != nil || model.pendingExternalURL != nil || model.notice != nil)
       .preferredColorScheme(testAppearance ?? model.pageTheme.scheme)
   }
 
@@ -47,6 +55,7 @@ struct NativeRootView: View {
     TabView(selection: $selectedTab) {
       magpieTab
       NativePluginsScreen(model: model, session: model.plugins)
+        .magpieTabSurface()
         .tabItem { Label("插件", systemImage: "puzzlepiece.extension") }
         .tag(3)
       connectionsTab
@@ -62,6 +71,7 @@ struct NativeRootView: View {
       requestedView: "providers",
       onOpenPlugins: { selectedTab = 3 }
     )
+      .magpieTabSurface()
       .tabItem { Label("Magpie", systemImage: "bird") }
       .tag(0)
       .accessibilityIdentifier("magpie.web")
@@ -72,15 +82,17 @@ struct NativeRootView: View {
       model.openRemote(connection)
       selectedTab = 0
     }
+    .magpieTabSurface()
     .tabItem { Label("连接", systemImage: "network") }
     .tag(1)
     .accessibilityIdentifier("magpie.connections")
   }
 
   private var settingsTab: some View {
-    NativeSettingsScreen(model: model) { url in
+    NativeSettingsScreen(model: model, updates: updates) { url in
       shareItem = NativeShareItem(url: url)
     }
+    .magpieTabSurface()
     .tabItem { Label("设置", systemImage: "gearshape") }
     .tag(2)
     .accessibilityIdentifier("magpie.settings")

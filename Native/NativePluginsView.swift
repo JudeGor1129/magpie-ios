@@ -99,85 +99,26 @@ enum NativePluginBundlePolicy {
 struct NativePluginsScreen: View {
   @ObservedObject var model: NativeHostModel
   @ObservedObject var session: NativePageSession
-  @State private var selectedMode: PluginMode = .local
-  @State private var showingRemotePage = false
-  @State private var showingLocalPluginImporter = false
+  @State private var showingLocalPluginImporter: Bool = false
   @State private var pickedPlugin: Result<[URL], Error>?
-  @State private var openLocalWhenReady = false
-  @State private var showingHelp = false
+  @State private var showingHelp: Bool = false
   @State private var browserDestination: NativeBrowserDestination?
   @State private var shareItem: NativeShareItem?
-  @State private var showingNotice = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var showingNotice: Bool = false
 
   private var tools: NativePluginTools {
-    let mode = Binding<PluginMode>(get: { selectedMode }, set: { choice in
-      guard selectedMode != choice else { return }
-      selectedMode = choice
-      if choice == .local {
-        activateLocalPlugins()
-      } else {
-        openLocalWhenReady = false
-      }
+    let mode: Binding<PluginMode> = Binding(get: { session.pluginDestination.mode }, set: { choice in
+      guard session.pluginDestination.mode != choice else { return }
+      session.selectPluginMode(choice)
     })
     return NativePluginTools(model: model, mode: mode, showHelp: { showingHelp = true }, openImporter: {
       model.pluginFilePickerIsVisible = true
       showingLocalPluginImporter = true
-    }, chooseRemote: { showingRemotePage = false })
-  }
-
-  private var showsWeb: Bool {
-    selectedMode == .local ? !session.pageIsRemote : showingRemotePage && session.pageIsRemote
+    })
   }
 
   var body: some View {
-    ZStack {
-      if showsWeb {
-        NativeWebScreen(model: model, session: session, pageControls: session.controls, requestedView: "plugins", pluginTools: tools)
-      } else {
-        NavigationStack {
-          Group {
-            if selectedMode == .local {
-              localPageUnavailable
-            } else {
-              remoteMode
-            }
-          }
-          .navigationTitle("插件")
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar { tools }
-        }
-      }
-    }
-    .animation(reduceMotion ? nil : .magpieNavigation, value: selectedMode)
-    .onAppear {
-      if session.pageIsRemote {
-        selectedMode = .remote
-        showingRemotePage = true
-      } else if selectedMode == .local && session.pageURL == nil && model.pluginScreenIsVisible {
-        activateLocalPlugins()
-      }
-    }
-    .magpieOnChange(of: model.pluginImportRevision) { _, _ in
-      selectedMode = .local
-      showingRemotePage = false
-    }
-    .magpieOnChange(of: session.pageIsRemote) { _, isRemote in
-      selectedMode = isRemote ? .remote : .local
-      showingRemotePage = isRemote
-    }
-    .magpieOnChange(of: model.localState) { _, state in
-      guard openLocalWhenReady || (model.pluginScreenIsVisible && selectedMode == .local && session.pageURL == nil) else { return }
-      switch state {
-      case .running:
-        openLocalWhenReady = false
-        session.openLocalView("plugins")
-      case .failed:
-        openLocalWhenReady = false
-      case .stopped, .starting, .stopping:
-        break
-      }
-    }
+    NativeWebScreen(model: model, session: session, pageControls: session.controls, requestedView: "plugins", pluginTools: tools)
     .sheet(isPresented: $showingHelp) {
       NavigationStack {
         ScrollView {
@@ -246,13 +187,45 @@ struct NativePluginsScreen: View {
     .modifier(NativeRootAlertsModifier(model: model, showingNotice: $showingNotice, browserDestination: $browserDestination, inPluginsScreen: true))
   }
 
+  private var localStatusSymbol: String {
+    switch model.localState {
+    case .stopped:
+      return "pause.circle"
+    case .starting:
+      return NativePalette.startingSymbol
+    case .running:
+      return "checkmark.circle.fill"
+    case .stopping:
+      return "stop.circle"
+    case .failed:
+      return "exclamationmark.triangle"
+    }
+  }
+}
+
+struct NativePluginSelection: View {
+  @ObservedObject var model: NativeHostModel
+  @ObservedObject var session: NativePageSession
+
+  var body: some View {
+    Group {
+      if session.pluginDestination == .local {
+        localPageUnavailable
+      } else {
+        remoteMode
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .magpiePage()
+  }
+
   private var localPageUnavailable: some View {
     NativeUnavailableView {
       Label("本机插件页未打开", systemImage: "puzzlepiece.extension")
     } description: {
       Text("当前页面属于远程实例。选择本机模式会尝试启动本地核心，并打开本机 Magpie 原版插件页。")
     } actions: {
-      Button("打开本机插件页", action: activateLocalPlugins)
+      Button("打开本机插件页") { session.selectPluginMode(.local) }
         .buttonStyle(.borderedProminent)
         .disabled(localActivationIsBlocked)
     }
@@ -286,8 +259,7 @@ struct NativePluginsScreen: View {
           Section("远程 Magpie 实例") {
             ForEach(model.remoteConnections) { connection in
               Button {
-                guard model.openRemote(connection, requestedView: "plugins") else { return }
-                showingRemotePage = true
+                model.openRemote(connection, requestedView: "plugins")
               } label: {
                 HStack(spacing: 12) {
                   Image(systemName: "puzzlepiece.extension")
@@ -312,9 +284,9 @@ struct NativePluginsScreen: View {
               .accessibilityHint("打开此远程实例的原版插件管理页面")
             }
           }
+          .listRowBackground(NativePalette.card)
         }
         .listStyle(.insetGrouped)
-        .magpiePage()
       }
     }
   }
@@ -328,43 +300,16 @@ struct NativePluginsScreen: View {
     }
   }
 
-  private var localStatusSymbol: String {
-    switch model.localState {
-    case .stopped:
-      return "pause.circle"
-    case .starting:
-      return NativePalette.startingSymbol
-    case .running:
-      return "checkmark.circle.fill"
-    case .stopping:
-      return "stop.circle"
-    case .failed:
-      return "exclamationmark.triangle"
-    }
-  }
-
-  private func activateLocalPlugins() {
-    switch model.localState {
-    case .running:
-      openLocalWhenReady = false
-      session.openLocalView("plugins")
-    case .stopped:
-      openLocalWhenReady = true
-      model.startLocal()
-      if model.localState == .stopped {
-        openLocalWhenReady = false
-      }
-    case .starting:
-      openLocalWhenReady = true
-    case .stopping:
-      model.setNotice("本机服务正在停止，请稍后再切换到本机模式。")
-    case .failed:
-      model.setNotice("本机核心启动失败。请退出并重新打开 App 后再试。")
-    }
-  }
-
   private func endpointHost(_ endpoint: String) -> String {
     URLComponents(string: endpoint)?.host ?? endpoint
+  }
+}
+
+enum NativePluginDestination: Equatable {
+  case local, remoteList, remotePage
+
+  var mode: PluginMode {
+    self == .local ? .local : .remote
   }
 }
 
@@ -378,7 +323,6 @@ struct NativePluginTools: ToolbarContent {
   @Binding var mode: PluginMode
   let showHelp: () -> Void
   let openImporter: () -> Void
-  let chooseRemote: () -> Void
 
   var body: some ToolbarContent {
     ToolbarItem(placement: .principal) {

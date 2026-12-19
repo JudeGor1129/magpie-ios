@@ -55,6 +55,8 @@ struct NativePageRecovery {
 final class NativePageSession: ObservableObject {
   weak var host: NativeHostModel?
   let isPlugin: Bool
+  @Published private(set) var pluginDestination: NativePluginDestination = .local
+  private(set) var shouldShowImportedPlugin: Bool = false
   let controls: NativePageControls = NativePageControls()
   lazy var usageBridge = WebsiteUsageBridge(session: self)
   private(set) var retained: WKWebView?
@@ -76,6 +78,7 @@ final class NativePageSession: ObservableObject {
   private var pendingRefresh: Bool = false
   private var catalogDirty = false
   private var catalogRevision = 0
+  private var tabVisible: Bool = false
   private var visible: Bool = false
   private var announced: Bool?
   private var preloader: Task<Void, Never>?
@@ -133,7 +136,63 @@ final class NativePageSession: ObservableObject {
     armDeadline()
   }
 
+  var showsWeb: Bool {
+    guard isPlugin else { return true }
+    switch pluginDestination {
+    case .local: return !pageIsRemote
+    case .remoteList: return false
+    case .remotePage: return pageIsRemote
+    }
+  }
+
+  func preparePluginImport() {
+    shouldShowImportedPlugin = isPlugin && pluginDestination == .local
+  }
+
+  func selectPluginMode(_ mode: PluginMode) {
+    guard isPlugin else { return }
+    shouldShowImportedPlugin = false
+    pluginDestination = mode == .local ? .local : .remoteList
+    if mode == .local, let host {
+      switch host.localState {
+      case .running:
+        openLocalView("plugins")
+      case .stopped:
+        host.startLocal()
+      case .starting:
+        break
+      case .stopping:
+        host.setNotice("本机服务正在停止，请稍后再切换到本机模式。")
+      case .failed:
+        host.setNotice("本机核心启动失败。请退出并重新打开 App 后再试。")
+      }
+    }
+    updateVisibility()
+  }
+
+  func openRemoteView(_ url: URL, store: UUID, requestedView: String?) {
+    begin(url, store: store, pending: requestedView, message: "正在打开远程 Magpie。Web 管理密钥只会发送到此实例的来源。")
+    if isPlugin {
+      shouldShowImportedPlugin = false
+      pluginDestination = .remotePage
+      updateVisibility()
+    }
+  }
+
+  func closeRemoteView(message: String) {
+    if isPlugin, pluginDestination == .remotePage { selectPluginMode(.remote) }
+    begin(nil, message: message)
+    if !isPlugin, host?.localState == .running { openLocalView("providers") }
+  }
+
+  private func openLocalPluginsIfNeeded() {
+    guard isPlugin, tabVisible, pluginDestination == .local, host?.localState == .running,
+          pageURL == nil || pageIsRemote else { return }
+    openLocalView("plugins")
+  }
+
   func openLocalView(_ view: String) {
+    guard !isPlugin || pluginDestination == .local else { return }
     guard let host, host.localState == .running, let base = host.localURL else {
       host?.setNotice("请先启动本地 Magpie 服务。")
       return
@@ -335,7 +394,15 @@ final class NativePageSession: ObservableObject {
   }
 
   func setVisible(_ value: Bool) {
-    let resumed = value && !visible
+    shouldShowImportedPlugin = false
+    tabVisible = value
+    openLocalPluginsIfNeeded()
+    updateVisibility()
+  }
+
+  private func updateVisibility() {
+    let value: Bool = tabVisible && showsWeb
+    let resumed: Bool = value && !visible
     visible = value
     if value {
       host?.applyPageTheme(theme)
@@ -429,14 +496,14 @@ final class NativePageSession: ObservableObject {
   }
 
   func schedulePreload() {
-    guard isPlugin, retained == nil, !pageIsRemote, pageURL == nil, preloader == nil else { return }
+    guard isPlugin, pluginDestination == .local, retained == nil, !pageIsRemote, pageURL == nil, preloader == nil else { return }
     preloader = Task(priority: .utility) { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 650_000_000)
       guard let self, !Task.isCancelled else { return }
       self.preloader = nil
       guard let host, host.home.canPresent, host.home.documentID != nil, !host.home.pageIsLoading,
             host.localState == .running, host.localWebSessionReady, self.pageURL == nil,
-            self.retained == nil, !self.visible, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+            self.pluginDestination == .local, self.retained == nil, !self.tabVisible, !ProcessInfo.processInfo.isLowPowerModeEnabled,
             ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
       self.openLocalView("plugins")
       NativeMagpieWebView.preload(host, session: self)

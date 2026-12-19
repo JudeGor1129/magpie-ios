@@ -147,6 +147,26 @@ def prepare(source: Path | None) -> None:
   install_plugins(DESTINATION)
   install_proxy(DESTINATION)
   install_legacy(DESTINATION)
+  app_script: str = "internal/gui/assets/app.js"
+  replace(app_script, '  if (await copyQuietly(text) || copyByCommand(text)) return done();', """  const login = !!btn?.closest?.('.signlink');
+  if (btn && navigator.userActivation?.isActive !== false) {
+    if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); return done(); } catch {}
+    } else if (copyByCommand(text)) return done();
+  }
+  if (await copyQuietly(text) || copyByCommand(text)) return done();
+  if (login) {
+    const source = Array.from(document.querySelectorAll('.signlink code')).find(node => node.textContent === text);
+    if (!source) return;
+    source.classList.add('magpie-select-link');
+    const range = document.createRange();
+    range.selectNodeContents(source);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    status(t("Couldn't copy. Select it here and copy it yourself: {text}", {text: ''}).replace(/[:：] *$/, ''), 'err');
+    return;
+  }""")
   include: Path = REPOSITORY / "build" / "core" / "include"
   include.mkdir(parents=True, exist_ok=True)
   shutil.copyfile(REPOSITORY / "CoreBridge" / "MagpieCore.h", include / "MagpieCore.h")

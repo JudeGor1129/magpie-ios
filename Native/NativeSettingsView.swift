@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct NativeSettingsScreen: View {
   @ObservedObject var model: NativeHostModel
+  @ObservedObject var updates: NativeUpdateCenter
   var onShareFile: (URL) -> Void
   @State private var showingStop = false
   @State private var showingFileImporter = false
@@ -19,83 +20,91 @@ struct NativeSettingsScreen: View {
       Form {
         Group {
           Section("本地 Magpie 核心") {
-          LabeledContent("状态", value: model.localState.title)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("状态")
-            .accessibilityValue(model.localState.title)
-            .accessibilityIdentifier("magpie.status")
-          Toggle("允许后台完成操作", isOn: $model.backgroundGraceEnabled)
-            .accessibilityIdentifier("magpie.settings.backgroundGrace")
-          Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
-            .accessibilityIdentifier("magpie.settings.keepAwake")
-          Text("本机服务在空闲时保持监听。iOS 挂起应用后，新的连接无法唤醒服务。")
-            .font(.footnote).foregroundStyle(.secondary)
-          DisclosureGroup("音频与定位选项") {
-            NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
-            Text("默认关闭。手动开启后，服务运行期间持续使用相应资源，会增加耗电。iOS 仍可能暂停应用。")
+            LabeledContent("状态", value: model.localState.title)
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel("状态")
+              .accessibilityValue(model.localState.title)
+              .accessibilityIdentifier("magpie.status")
+            Toggle("允许后台完成操作", isOn: $model.backgroundGraceEnabled)
+              .accessibilityIdentifier("magpie.settings.backgroundGrace")
+            Toggle("本机服务运行时保持亮屏", isOn: $model.keepScreenAwakeForLocalService)
+              .accessibilityIdentifier("magpie.settings.keepAwake")
+            Text("本机服务在空闲时保持监听。iOS 挂起应用后，新的连接无法唤醒服务。")
               .font(.footnote).foregroundStyle(.secondary)
-          }
-          if #available(iOS 26.0, *) {
-            NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
-          } else {
-            Text("后台时间由系统决定。导入文件或保存设置时，请尽量保持应用在前台。")
-              .font(.footnote).foregroundStyle(.secondary)
-          }
-        }
-        localProxy
-        lanProxy
-        NativeWebShareSection(model: model, share: model.webShare, onShareFile: onShareFile, portFocused: $isWebPortFocused)
-        Section("服务管理") {
-          if model.localState == .running || model.localState == .starting {
-            Button("停止本地服务", role: .destructive) { showingStop = true }
-              .disabled(model.isConfiguringLocalGateway)
-          } else {
-            Text("完全退出并重新打开 Magpie，可再次启动本地服务。")
-              .font(.footnote).foregroundStyle(.secondary)
-          }
-        }
-        Section("文件") {
-          Button {
-            showingFileImporter = true
-          } label: {
-            Label("选择文件", systemImage: "doc.badge.plus")
-          }
-          .disabled(model.isUITest)
-          .listRowBackground(NativePalette.card)
-          if let selected = model.selectedDocumentURL {
-            HStack {
-              Text(selected.lastPathComponent)
-                .lineLimit(1)
-              Spacer()
-              Button("分享") { onShareFile(selected) }
+            DisclosureGroup("音频与定位选项") {
+              NativeBackgroundOptions(service: model.backgroundSupport, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+              Text("默认关闭。手动开启后，服务运行期间持续使用相应资源，会增加耗电。iOS 仍可能暂停应用。")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+            if #available(iOS 26.0, *) {
+              NativeGatewayContinuationRow(continuation: model.gatewayContinuation, enabled: model.backgroundGraceEnabled && model.localState == .running && !model.isUITest)
+            } else {
+              Text("后台时间由系统决定。导入文件或保存设置时，请尽量保持应用在前台。")
+                .font(.footnote).foregroundStyle(.secondary)
             }
           }
-          Text("通过 iOS“文件”选择器选取文件。选取操作不会导入或修改 Magpie 配置；使用“分享”可将文件发送到其他 App。")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
-
-        Section("插件运行") {
-          Text("插件管理页支持从 npm 和公开 GitHub 安装插件，本机会下载依赖并打包 JS/TS。单文件脚本使用内置解释器；需要完整 Bun、原生 Node 模块或桌面进程的插件请用远程实例。")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
-
-        Section("隐私与兼容性") {
-          if #available(iOS 17.0, *) {
-            Label("每个远程实例单独持久保存 Cookie，远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
-          } else {
-            Label("每个远程实例单独在内存中保存 Cookie，重启 App 后清空。远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
+          localProxy
+          lanProxy
+          NativeWebShareSection(model: model, share: model.webShare, onShareFile: onShareFile, portFocused: $isWebPortFocused)
+          Section("服务管理") {
+            if model.localState == .running || model.localState == .starting {
+              Button("停止本地服务", role: .destructive) { showingStop = true }
+                .disabled(model.isConfiguringLocalGateway)
+            } else {
+              Text("完全退出并重新打开 Magpie，可再次启动本地服务。")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
           }
-          Label("服务地址保存在 App 沙盒中，远程密钥保存在钥匙串。", systemImage: "lock.shield")
-          Label("支持 iOS 16 及以上版本，原生界面使用简洁的系统背景与边框样式。", systemImage: "iphone")
-        }
-
-        if model.isUITest {
-          Section("UI 测试隔离") {
-            Label("当前处于 UI 测试模式，使用独立临时数据目录并关闭远程网络。", systemImage: "checkmark.shield")
+          Section("文件") {
+            Button {
+              showingFileImporter = true
+            } label: {
+              Label("选择文件", systemImage: "doc.badge.plus")
+            }
+            .disabled(model.isUITest)
+            .listRowBackground(NativePalette.card)
+            if let selected = model.selectedDocumentURL {
+              HStack {
+                Text(selected.lastPathComponent)
+                  .lineLimit(1)
+                Spacer()
+                Button("分享") { onShareFile(selected) }
+              }
+            }
+            Text("选取文件后可以分享给其他 App，不会自动导入或修改本机配置。")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
           }
-        }
+
+          Section("数据与应用") {
+            NavigationLink {
+              SnapshotView(center: .shared)
+            } label: {
+              Label("GitHub 备份", systemImage: "lock.icloud")
+            }
+            .accessibilityIdentifier("magpie.settings.backup")
+            NavigationLink {
+              NativeUpdatesView(center: updates)
+            } label: {
+              Label("版本更新", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .accessibilityIdentifier("magpie.settings.updates")
+            NavigationLink {
+              NativeAboutScreen(version: updates.currentVersion)
+            } label: {
+              LabeledContent {
+                Text(verbatim: updates.currentVersion)
+              } label: {
+                Label("关于 Magpie", systemImage: "info.circle")
+              }
+            }
+            .accessibilityIdentifier("magpie.settings.about")
+          }
+          if model.isUITest {
+            Section("UI 测试隔离") {
+              Label("当前处于 UI 测试模式，使用独立临时数据目录并关闭远程网络。", systemImage: "checkmark.shield")
+            }
+          }
         }
         .listRowBackground(NativePalette.card)
       }
@@ -282,5 +291,64 @@ struct NativeActivitySheet: UIViewControllerRepresentable {
   }
 
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {
+  }
+}
+
+private struct NativeAboutScreen: View {
+  let version: String
+  private let build: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+
+  var body: some View {
+    Form {
+      Group {
+        Section {
+          VStack(spacing: 8) {
+            Image(systemName: "bird.fill")
+              .font(.system(size: 42, weight: .medium))
+              .foregroundStyle(.indigo)
+              .accessibilityHidden(true)
+            Text("Magpie iOS").font(.title2.bold())
+            Text(verbatim: "\(version) (\(build))").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+          }
+          .padding(.vertical, 12)
+          .frame(maxWidth: .infinity)
+        }
+        Section("项目") {
+          Link(destination: URL(string: "https://github.com/Zerolost/magpie-ios")!) {
+            Label("Zerolost/magpie-ios", systemImage: "chevron.left.forwardslash.chevron.right")
+          }
+          .accessibilityIdentifier("magpie.about.project")
+        }
+        Section {
+          Link(destination: URL(string: "https://github.com/yetone/magpie")!) {
+            Label("yetone/magpie", systemImage: "heart")
+          }
+          .accessibilityIdentifier("magpie.about.upstream")
+        } header: {
+          Text("上游致谢")
+        } footer: {
+          Text("感谢 yetone 和 Magpie 社区的贡献。本项目沿用了 Magpie 的核心服务、管理网页和插件系统，并为 iPhone 和 iPad 适配了原生界面。")
+        }
+        Section("插件运行") {
+          Text("本机支持安装 npm 和公开 GitHub 仓库里的插件。需要完整 Bun、原生 Node 模块或桌面进程的插件，请在远程实例中运行。")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+
+        Section("隐私与兼容性") {
+          if #available(iOS 17.0, *) {
+            Label("每个远程实例单独持久保存 Cookie，远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
+          } else {
+            Label("每个远程实例单独在内存中保存 Cookie，重启 App 后清空。远程页面无法使用原生权限桥接。", systemImage: "hand.raised")
+          }
+          Label("服务地址保存在 App 沙盒中，远程密钥保存在钥匙串。", systemImage: "lock.shield")
+          Label("支持 iOS 16 及以上版本。", systemImage: "iphone")
+        }
+      }
+      .listRowBackground(NativePalette.card)
+    }
+    .magpiePage()
+    .navigationTitle("关于 Magpie")
+    .navigationBarTitleDisplayMode(.inline)
   }
 }

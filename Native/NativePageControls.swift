@@ -276,6 +276,34 @@ final class NativePageControls: ObservableObject {
           padding: 0 !important;
           overflow-x: hidden;
         }
+        body.web.window footer.foot #status.status:not(:empty) {
+          position: fixed; z-index: 21; box-sizing: border-box; left: 50%; right: auto;
+          top: 10px; bottom: auto !important; transform: translateX(-50%);
+          width: max-content; max-width: min(560px, calc(100% - 24px));
+          max-height: min(200px, 36vh); overflow: auto; overscroll-behavior: contain;
+          white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+          padding: 9px 13px; font-size: 13px; line-height: 1.45; border-radius: 13px;
+          color: var(--fg, CanvasText); background: var(--card, Canvas) !important;
+          border: 1px solid var(--line, GrayText); box-shadow: 0 3px 14px rgba(0,0,0,.14);
+        }
+        body.web.window footer.foot #status.status.err { border-inline-start: 4px solid var(--red, #c43e3e); }
+        body.web.window footer.foot #status.status.warn { border-inline-start: 4px solid var(--amber, #bc7321); }
+        body.web.window footer.foot #status.status.ok { border-inline-start: 4px solid var(--green, #189a58); }
+        body.web.window footer.foot #status.status:has(.status-act) { pointer-events: auto; }
+        body.web.window .signlink code { -webkit-user-select: text; user-select: text; }
+        body.web.window .signlink code.magpie-select-link {
+          white-space: normal; overflow-wrap: anywhere; text-overflow: clip; max-height: 7em; overflow-y: auto;
+          padding: 6px; background-color: var(--card, Canvas); color: var(--fg, CanvasText);
+        }
+        body.web.window :is(.pop, .cc-tip, .mask-tip, .set-hint, .action-confirm, #modal .dialog, .lib-savebar, .lib-pickbar, .view-ends) {
+          background-color: var(--card, Canvas) !important;
+        }
+        @supports not (background: color-mix(in srgb, red, blue)) {
+          body.web.window { --frost: var(--bg, Canvas); }
+          body.web.window :is(.lib-head, .set-head, .msk-onebar, #addSheet > .row-head, .pv-sel, .rt-gsec > .row-head, .rt-gedit > .ehead, .view-foot) {
+            background-color: var(--ground, var(--bg, Canvas)) !important;
+          }
+        }
         body.web.window #modal { padding-bottom: max(8px, calc(var(--tabbar) + 8px)) !important; }
         body.web.window #modal .msheet { box-sizing: border-box; padding-bottom: max(var(--msheet-pad), calc(var(--tabbar) + 10px)) !important; }
         body.web.window #modal .msheet > .mnames { min-height: 0; overflow-y: auto; scroll-padding-block: 54px 16px; }

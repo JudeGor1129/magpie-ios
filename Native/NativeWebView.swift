@@ -3,6 +3,18 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
+enum NativeWebViewport {
+  static var tabVisibility: Visibility {
+    if #available(iOS 26.0, *) { return .automatic }
+    return .visible
+  }
+
+  static func underlap(_ bottom: CGFloat, immersive: Bool) -> CGFloat {
+    if #available(iOS 26.0, *) { return bottom }
+    return immersive ? bottom : 0
+  }
+}
+
 struct NativeWebScreen: View {
   @ObservedObject var model: NativeHostModel
   @ObservedObject var session: NativePageSession
@@ -34,11 +46,15 @@ struct NativeWebScreen: View {
     NavigationStack {
       ZStack {
         NativePalette.background.ignoresSafeArea()
-        if session.pageURL != nil && !session.evicted {
+        if !session.showsWeb {
+          NativePluginSelection(model: model, session: session)
+        } else if session.pageURL != nil && !session.evicted {
           GeometryReader { area in
-            NativeMagpieWebView(model: model, session: session, bottom: immersive ? 0 : area.safeAreaInsets.bottom)
+            let extensionHeight: CGFloat = NativeWebViewport.underlap(area.safeAreaInsets.bottom, immersive: immersive)
+            NativeMagpieWebView(model: model, session: session, bottom: immersive ? 0 : extensionHeight)
               .id(session.generation)
-              .frame(width: area.size.width, height: area.size.height + area.safeAreaInsets.bottom)
+              .frame(width: area.size.width, height: area.size.height + extensionHeight)
+              .clipped()
               .accessibilityIdentifier("magpie.web")
           }
 
@@ -72,11 +88,12 @@ struct NativeWebScreen: View {
           .accessibilityIdentifier("magpie.web")
         }
       }
+      .animation(navigationAnimation, value: session.pluginDestination.mode)
       .ignoresSafeArea(.keyboard, edges: .bottom)
-      .navigationTitle(pageTitle)
+      .navigationTitle(session.showsWeb ? pageTitle : "插件")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        instanceMenu
+        if session.showsWeb { instanceMenu }
         if let pluginTools {
           pluginTools
         } else {
@@ -84,7 +101,8 @@ struct NativeWebScreen: View {
           reloadTool
         }
       }
-      .toolbar(immersive ? .hidden : .automatic, for: .navigationBar, .tabBar)
+      .toolbar(immersive ? .hidden : .automatic, for: .navigationBar)
+      .toolbar(immersive ? .hidden : NativeWebViewport.tabVisibility, for: .tabBar)
       .overlay(alignment: .topTrailing) {
         if immersive {
           Button {
@@ -207,7 +225,13 @@ struct NativeWebScreen: View {
         if session.pageIsRemote || !model.remoteConnections.isEmpty || hasPageFailure {
           Menu {
             Button {
-              if session.pageIsRemote || hasPageFailure { session.openLocalView(requestedView) }
+              if session.pageIsRemote || hasPageFailure {
+                if session.isPlugin {
+                  session.selectPluginMode(.local)
+                } else {
+                  session.openLocalView(requestedView)
+                }
+              }
             } label: {
               Label("本机 Magpie", systemImage: session.pageIsRemote ? "iphone" : "checkmark")
             }
@@ -220,8 +244,8 @@ struct NativeWebScreen: View {
                 Label(connection.name, systemImage: connection.id == session.pageDataStoreIdentifier ? "checkmark" : "network")
               }
             }
-            if session.pageIsRemote, let pluginTools {
-              Button(action: pluginTools.chooseRemote) {
+            if session.pageIsRemote, session.isPlugin {
+              Button { session.selectPluginMode(.remote) } label: {
                 Label("选择远程实例", systemImage: "network")
               }
             }
@@ -415,6 +439,8 @@ struct NativeWebScreen: View {
     } label: {
       if selected {
         Label(title, systemImage: "checkmark")
+      } else if page == .plugins {
+        Label(title, systemImage: "puzzlepiece.extension")
       } else {
         Text(title)
       }

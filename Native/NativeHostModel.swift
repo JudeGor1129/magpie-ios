@@ -150,7 +150,10 @@ final class NativeHostModel: ObservableObject {
   @Published private(set) var localState: LocalState = .stopped {
     didSet {
       syncSupport()
-      if localState == .running { processSharedInbox() }
+      if localState == .running {
+        if pluginScreenIsVisible { plugins.setVisible(true) }
+        processSharedInbox()
+      }
     }
   }
   @Published private(set) var localURL: URL?
@@ -480,7 +483,7 @@ final class NativeHostModel: ObservableObject {
     NativeLifecyclePolicy.hasPendingLocalWork(
       localServiceIsRunning: localState == .running,
       pageIsLocal: !home.pageIsRemote,
-      pageIsLoading: home.pageIsLoading || (!plugins.pageIsRemote && plugins.pageIsLoading && pluginScreenIsVisible),
+      pageIsLoading: home.pageIsLoading || (pluginScreenIsVisible && plugins.showsWeb && !plugins.pageIsRemote && plugins.pageIsLoading),
       configurationWriteActive: isConfiguringLocalGateway || webShare.isConfiguring,
       pluginImportActive: isImportingLocalPlugin
     )
@@ -637,8 +640,7 @@ final class NativeHostModel: ObservableObject {
   private func closeRemotePages(for id: UUID, message: String) {
     pageStores.removeTemporaryStore(for: id)
     for page in [home, plugins] where page.pageDataStoreIdentifier == id {
-      page.begin(nil, message: message)
-      if localState == .running { page.openLocalView(page.isPlugin ? "plugins" : "providers") }
+      page.closeRemoteView(message: message)
     }
   }
 
@@ -688,7 +690,7 @@ final class NativeHostModel: ObservableObject {
       return false
     }
     let target: NativePageSession = requestedView == "plugins" ? plugins : home
-    target.begin(url, store: connection.id, pending: requestedView, message: "正在打开远程 Magpie。Web 管理密钥只会发送到此实例的来源。")
+    target.openRemoteView(url, store: connection.id, requestedView: requestedView)
     return true
   }
 
@@ -987,6 +989,7 @@ final class NativeHostModel: ObservableObject {
       completion?(false)
       return
     }
+    plugins.preparePluginImport()
     isImportingLocalPlugin = true
     worker.async { [weak self] in
       let result = Self.importPluginCore(name: name, source: source)
@@ -1027,6 +1030,7 @@ final class NativeHostModel: ObservableObject {
       return
     }
     let isSource: Bool = NativePluginBundlePolicy.isStandalone(fileName) && !archive.starts(with: [0x50, 0x4B, 0x03, 0x04])
+    plugins.preparePluginImport()
     isImportingLocalPlugin = true
     worker.async { [weak self] in
       let result = Self.importPluginBundleCore(archive: archive, isSource: isSource)

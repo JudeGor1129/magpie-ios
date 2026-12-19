@@ -15,6 +15,20 @@ enum NativePalette {
   static let card: Color = Color(uiColor: adaptive(light: 0xFFFFFF, dark: 0x232327))
   static let inset: Color = Color(uiColor: adaptive(light: 0xF8F8FA, dark: 0x1F1F23))
 
+  @MainActor
+  static func installTabDefaults() {
+    if #available(iOS 26.0, *) { return }
+    let appearance: UITabBarAppearance = UITabBarAppearance()
+    appearance.configureWithOpaqueBackground()
+    appearance.backgroundColor = uiBackground
+    appearance.backgroundEffect = nil
+    appearance.shadowColor = .separator
+    let bar: UITabBar = UITabBar.appearance()
+    bar.standardAppearance = appearance
+    bar.scrollEdgeAppearance = appearance
+    bar.backgroundColor = uiBackground
+  }
+
   private static func adaptive(light: UInt32, dark: UInt32) -> UIColor {
     UIColor { traits in
       let rgb: UInt32 = traits.userInterfaceStyle == .dark ? dark : light
@@ -41,6 +55,16 @@ extension View {
       self.glassEffect(.regular.interactive(), in: Circle())
     } else {
       self.background(.regularMaterial, in: Circle())
+    }
+  }
+
+  @ViewBuilder
+  func magpieTabSurface() -> some View {
+    if #available(iOS 26.0, *) {
+      self
+    } else {
+      self.toolbarBackground(NativePalette.background, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
     }
   }
 

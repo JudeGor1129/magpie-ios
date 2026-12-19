@@ -72,7 +72,12 @@ active_id="$SIMULATOR_ID"
 for major in 18 17 16; do
   label=legacy
   bundle=Legacy
-  cases=(-only-testing:MagpieUITests/NativeSmokeTests/testDarkStartAndLocalUsage)
+  cases=(
+    -only-testing:MagpieUITests/NativeSmokeTests/testDarkStartAndLocalUsage
+    -only-testing:MagpieUITests/NativeSmokeTests/testLegacyWebContentStopsAtTabBar
+    -only-testing:MagpieUITests/NativeSmokeTests/testProvidersViewportFullscreenAndTabRecovery
+    -only-testing:MagpieTests/NativeSurfaceTests/testReadableStatusAndOverlays
+  )
   if [[ "$major" -le 17 ]]; then
     label="legacy$major"
     bundle="Legacy$major"
