@@ -9,6 +9,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from benchmark_sources import archive_sources
+
 base: str = '56746fc1462cd6a2b7503ff4d0a9a83742ccefc7'
 root: Path = Path.cwd()
 device: str = sys.argv[1]
@@ -27,7 +29,7 @@ def sample(rev: str, independent: bool) -> dict[str, Any]:
   with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
     work: Path = Path(tmp)
     archive: Path = work / 'source.tar'
-    subprocess.run(['git', 'archive', '--output', str(archive), rev, 'Native', 'MagpieApp', 'MagpieShare', 'Tests', 'project-full.yml', 'CoreBridge', 'UPSTREAM_SHA'], check=True)
+    archive_sources(root, rev, archive)
     subprocess.run(['tar', '-xf', str(archive)], cwd=work, check=True)
     (work / 'build/core').mkdir(parents=True)
     if rev == 'HEAD':

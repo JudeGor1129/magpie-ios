@@ -56,8 +56,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Test device deployment validation
-        run: python3 -m unittest discover -s ci/full -p test_deployment.py -v
+      - name: Test deployment and benchmark source validation
+        run: python3 -m unittest discover -s ci/full -p 'test_*.py' -v
       - name: Validate bundle ID and fetch the locked upstream revision
         run: bash ci/full/prepare.sh source
       - name: Install the upstream's exact Go toolchain
