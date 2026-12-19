@@ -337,27 +337,33 @@ struct NativePluginTools: View {
 
   @ViewBuilder
   var helpButton: some View {
-    if mode == .local {
-      Button(action: showHelp) {
-        Label("插件使用说明", systemImage: "info.circle").labelStyle(.iconOnly)
+    Group {
+      if mode == .local {
+        Button(action: showHelp) {
+          Label("插件使用说明", systemImage: "info.circle").labelStyle(.iconOnly)
+        }
+        .accessibilityIdentifier("magpie.plugins.help")
       }
-      .accessibilityIdentifier("magpie.plugins.help")
     }
+    .id(mode)
   }
 
   @ViewBuilder
   var importButton: some View {
-    if mode == .local {
-      Button(action: openImporter) {
-        if model.isImportingLocalPlugin {
-          ProgressView()
-        } else {
-          Label("导入插件", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
+    Group {
+      if mode == .local {
+        Button(action: openImporter) {
+          if model.isImportingLocalPlugin {
+            ProgressView()
+          } else {
+            Label("导入插件", systemImage: "square.and.arrow.down").labelStyle(.iconOnly)
+          }
         }
+        .disabled(model.localState != .running || model.isImportingLocalPlugin)
+        .accessibilityLabel(model.isImportingLocalPlugin ? "正在校验并打包" : "导入插件")
+        .accessibilityIdentifier("magpie.plugins.importLocal")
       }
-      .disabled(model.localState != .running || model.isImportingLocalPlugin)
-      .accessibilityLabel(model.isImportingLocalPlugin ? "正在校验并打包" : "导入插件")
-      .accessibilityIdentifier("magpie.plugins.importLocal")
     }
+    .id(mode)
   }
 }
