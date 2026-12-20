@@ -98,6 +98,7 @@ jobs:
             build/full/screens
             build/full/tests/summary.json
             build/full/tests/page-timing.json
+            build/full/tests/page-timing-*
             build/full/tests/plugin-summary.json
             build/full/tests/legacy.json
             build/full/tests/legacy17.json

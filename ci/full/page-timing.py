@@ -25,7 +25,7 @@ if subprocess.check_output(['git','-C','build/upstream','rev-parse','HEAD'],text
 result['upstream'] = {'before': pins[base], 'after': pins['HEAD']}
 result['core'] = 'Each revision uses its own pinned core'
 
-def sample(rev: str, independent: bool) -> dict[str, Any]:
+def sample(rev: str, independent: bool, label: str) -> dict[str, Any]:
   with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
     work: Path = Path(tmp)
     archive: Path = work / 'source.tar'
@@ -46,6 +46,8 @@ def sample(rev: str, independent: bool) -> dict[str, Any]:
     subprocess.run([str(gen), 'generate', '--spec', 'project-full.yml'], cwd=work, check=True)
     cmd: list[str] = ['xcodebuild', 'test', '-project', 'MagpieFull.xcodeproj', '-scheme', 'MagpieFull', '-destination', f'platform=iOS Simulator,id={device}', '-configuration', 'Debug', '-derivedDataPath', 'Derived', '-parallel-testing-enabled', 'NO', '-only-testing:MagpieUITests/PageTiming/testPageTiming', 'CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO']
     log: Path = work / 'timing.log'
+    test_result: Path = work / 'PageTiming.xcresult'
+    cmd.extend(['-resultBundlePath', str(test_result)])
     rss: list[int] = []
     with log.open('wb') as stream:
       proc: subprocess.Popen = subprocess.Popen(cmd, cwd=work, stdout=stream, stderr=subprocess.STDOUT)
@@ -58,7 +60,16 @@ def sample(rev: str, independent: bool) -> dict[str, Any]:
     text: str = log.read_text(errors='replace')
     line: re.Match | None = re.search(r'MAGPIE_TIMING (\{[^\n]*\})', text)
     if proc.returncode or not line:
-      print('\n'.join([s[:400] for s in text.splitlines() if 'error:' in s][-8:]))
+      diagnostic = output.parent / f'page-timing-{label}-failed.log'
+      shutil.copyfile(log, diagnostic)
+      if test_result.exists():
+        attachments = output.parent / f'page-timing-{label}-attachments'
+        subprocess.run(
+          ['xcrun', 'xcresulttool', 'export', 'attachments', '--path', str(test_result), '--output-path', str(attachments)],
+          check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+      print(f'Full performance diagnostic saved: {diagnostic}', flush=True)
+      print('\n'.join(text.splitlines()[-180:]))
       raise RuntimeError(f'No valid timing for {rev}')
     stats: dict[str, Any] = json.loads(line[1])
     assert stats['independent'] is independent and len(stats['open']) == len(stats['return']) == 4
@@ -69,6 +80,6 @@ def sample(rev: str, independent: bool) -> dict[str, Any]:
     return stats
 
 for label, revision, modern in [('before', base, True), ('after', 'HEAD', True)]:
-  result[label] = sample(revision, modern)
+  result[label] = sample(revision, modern, label)
   output.write_text(json.dumps(result, indent=2))
   print(label, result[label], flush=True)
